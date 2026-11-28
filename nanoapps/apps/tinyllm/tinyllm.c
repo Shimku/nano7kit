@@ -5,6 +5,9 @@
  * RAW_SURFACE app. The model file (/Apps/Data/TinyLLM/model.bin, made by
  * mkmodel.py from karpathy/tinyllamas stories260K) is read into one OS heap
  * block together with the engine's work area; nothing is written back.
+ * Where the platform can map a file in memory (HB_FS_MAP, e.g. nanort's
+ * full-memory mode), the weights are used in place and only the work area
+ * is allocated, which is what lets the 15M and 42M models fit.
  *
  * Screens: prompt menu, on-screen keyboard, story. Vol +/- move, Play/Pause
  * picks; every screen also works by touch. Home is left to the iPod.
@@ -85,6 +88,12 @@ static int s_err;
 
 static Tllm s_t;
 static uint8_t *s_arena;
+static char s_model[8] = "260K";   /* parameter count shown on screen */
+
+#ifdef HB_FS_MAP
+/* Read-only view of a whole file, or 0. Provided by the platform. */
+const void *hb_fs_map(const char *path, uint32_t *size);
+#endif
 
 /* menu */
 static int s_sel;
@@ -322,6 +331,7 @@ static const char *item_label(int i)
 
 static void draw_menu(void)
 {
+    char line[40];
     int i;
     clear_bg();
     header(0);
@@ -329,16 +339,19 @@ static void draw_menu(void)
     if (s_land) {
         /* sideways: the list on the left, the notes on the right */
         text(286, 40, "START A STORY", 1, C_TITLE);
-        text(286, 60, "A 260K-parameter", 1, C_DIM);
+        put_s(put_s(put_s(line, "A "), s_model), "-parameter");
+        text(286, 60, line, 1, C_DIM);
         text(286, 72, "model that writes", 1, C_DIM);
         text(286, 84, "tiny stories, one", 1, C_DIM);
         text(286, 96, "token at a time.", 1, C_DIM);
         text(286, 136, "VOL +/-  CHOOSE", 1, C_DIM);
         text(286, 150, "PLAY     START", 1, C_DIM);
         text(286, 164, "OR TAP A LINE", 1, C_DIM);
-        text(286, 220, "stories260K", 1, 0x4a5366);
+        put_s(put_s(line, "stories"), s_model);
+        text(286, 220, line, 1, 0x4a5366);
     } else {
-        text(12, 40, "A 260K-parameter model that", 1, C_DIM);
+        put_s(put_s(put_s(line, "A "), s_model), "-parameter model that");
+        text(12, 40, line, 1, C_DIM);
         text(12, 52, "writes tiny stories, one", 1, C_DIM);
         text(12, 64, "token at a time.", 1, C_DIM);
         text(12, 90, "START A STORY", 1, C_TITLE);
@@ -359,7 +372,8 @@ static void draw_menu(void)
     text(12, 370, "VOL +/-  CHOOSE", 1, C_DIM);
     text(12, 384, "PLAY     START", 1, C_DIM);
     text(12, 398, "OR TAP A LINE", 1, C_DIM);
-    text(12, 418, "stories260K, llama2.c", 1, 0x4a5366);
+    put_s(put_s(put_s(line, "stories"), s_model), ", llama2.c");
+    text(12, 418, line, 1, 0x4a5366);
 }
 
 /* ---------------- keyboard ---------------- */
@@ -805,6 +819,18 @@ static void release_arena(void)
     }
 }
 
+/* "260K", "15M", "42M": the llama2.c TinyStories model names. */
+static void name_model(const TllmInfo *in)
+{
+    uint32_t kv = in->dim / in->n_heads * in->n_kv_heads, l, p = in->vocab * in->dim;
+    char *o = s_model;
+    for (l = 0; l < in->n_layers; l++)
+        p += 2u * in->dim * in->dim + 2u * kv * in->dim + 3u * in->hidden * in->dim;
+    if (in->dim == 64) { put_s(s_model, "260K"); return; }
+    if (p >= 1000000u) { o = put_u(o, (p + 500000u) / 1000000u); put_s(o, "M"); }
+    else { o = put_u(o, (p + 500u) / 1000u); put_s(o, "K"); }
+}
+
 static int load_model(void)
 {
     uint8_t head[TLLM_HEADER];
@@ -818,6 +844,23 @@ static int load_model(void)
     if (hb_fs_read(MODEL_PATH, head, TLLM_HEADER) != TLLM_HEADER) { s_err = TLLM_E_SIZE; return ST_DAMAGED; }
     rc = tllm_check(head, size, &info);
     if (rc) { s_err = rc; return ST_DAMAGED; }
+    name_model(&info);
+#ifdef HB_FS_MAP
+    {
+        uint32_t msize = 0;
+        const uint8_t *file = (const uint8_t *)hb_fs_map(MODEL_PATH, &msize);
+        if (file && msize == info.file_bytes) {
+            s_need = info.work_bytes;
+            if (s_largest < s_need + SLOP || s_free < s_need + RESERVE) return ST_LOWMEM;
+            s_arena = (uint8_t *)hb_os_alloc(s_need);
+            if (!s_arena) return ST_LOWMEM;
+            HB_APP_AUX_BLOCK = s_arena;
+            rc = tllm_open_split(&s_t, file, info.file_bytes, s_arena, s_need);
+            if (rc) { release_arena(); s_err = rc; return ST_DAMAGED; }
+            return ST_MENU;
+        }
+    }
+#endif
     s_need = tllm_arena_bytes(&info);
     if (s_largest < s_need + SLOP || s_free < s_need + RESERVE) return ST_LOWMEM;
     s_arena = (uint8_t *)hb_os_alloc(s_need);

@@ -136,13 +136,21 @@ typedef struct {
     uint32_t tok_off, tok_hash, x, xb, xb2, q, hb, hb2, logits, xq, att, kc, vc, cand, end;
 } Layout;
 
+/* Token hash table: a power of two, at least twice the vocabulary. */
+static uint32_t hash_slots(uint32_t vocab)
+{
+    uint32_t n = 1024u;
+    while (n < vocab * 2u) n <<= 1;
+    return n;
+}
+
 static void layout(const TllmInfo *in, Layout *L)
 {
     uint32_t o = 0, kv = in->dim / in->n_heads * in->n_kv_heads;
     uint32_t cache = in->n_layers * in->seq_len * kv * 2u;
     uint32_t big = in->hidden > in->dim ? in->hidden : in->dim;
-    L->tok_off = o;  o = al8(o + in->vocab * 2u);
-    L->tok_hash = o; o = al8(o + 1024u * 2u);
+    L->tok_off = o;  o = al8(o + in->vocab * 4u);
+    L->tok_hash = o; o = al8(o + hash_slots(in->vocab) * 2u);
     L->x = o;        o = al8(o + in->dim * 4u);
     L->xb = o;       o = al8(o + in->dim * 4u);
     L->xb2 = o;      o = al8(o + in->dim * 4u);
@@ -182,8 +190,8 @@ int tllm_check(const void *header, uint32_t file_bytes, TllmInfo *in)
     if (in->n_layers < 1 || in->n_layers > TLLM_MAX_LAYERS) return TLLM_E_SHAPE;
     if (in->n_heads < 1 || in->n_heads > 64 || in->dim % in->n_heads) return TLLM_E_SHAPE;
     if (in->n_kv_heads < 1 || in->n_heads % in->n_kv_heads) return TLLM_E_SHAPE;
-    if (in->vocab < 260 || in->vocab > 4096 || in->seq_len < 8 || in->seq_len > 1024) return TLLM_E_SHAPE;
-    if (in->tok_bytes < in->vocab * 5u || in->tok_bytes > 65536u) return TLLM_E_SHAPE;
+    if (in->vocab < 260 || in->vocab > 32768 || in->seq_len < 8 || in->seq_len > 1024) return TLLM_E_SHAPE;
+    if (in->tok_bytes < in->vocab * 5u || in->tok_bytes > (1u << 20)) return TLLM_E_SHAPE;
     hs = in->dim / in->n_heads;
     kv = hs * in->n_kv_heads;
     if ((hs & 1) || hs > 64 || (in->dim & 3) || (in->hidden & 3) || (kv & 3)) return TLLM_E_SHAPE;
@@ -219,8 +227,8 @@ static uint32_t hash_bytes(const uint8_t *s, uint32_t n)
 
 static int lookup(const Tllm *t, const uint8_t *s, uint32_t n)
 {
-    uint32_t slot = hash_bytes(s, n) & 1023u, k;
-    for (k = 0; k < 1024u; k++) {
+    uint32_t slot = hash_bytes(s, n) & t->tok_hmask, k;
+    for (k = 0; k <= t->tok_hmask; k++) {
         uint16_t e = t->tok_hash[slot];
         const uint8_t *p;
         uint32_t i;
@@ -230,7 +238,7 @@ static int lookup(const Tllm *t, const uint8_t *s, uint32_t n)
             for (i = 0; i < n && p[1 + i] == s[i]; i++) {}
             if (i == n) return e - 1;
         }
-        slot = (slot + 1u) & 1023u;
+        slot = (slot + 1u) & t->tok_hmask;
     }
     return -1;
 }
@@ -238,18 +246,18 @@ static int lookup(const Tllm *t, const uint8_t *s, uint32_t n)
 static int tok_setup(Tllm *t)
 {
     uint32_t v, off = 0, n = t->info.tok_bytes - t->info.vocab * 4u, k;
-    for (k = 0; k < 1024u; k++) t->tok_hash[k] = 0;
+    for (k = 0; k <= t->tok_hmask; k++) t->tok_hash[k] = 0;
     for (v = 0; v < t->info.vocab; v++) {
         uint32_t len, slot;
         if (off >= n) return TLLM_E_TOKENS;
         len = t->tok_blob[off];
         if (off + 1u + len > n) return TLLM_E_TOKENS;
-        t->tok_off[v] = (uint16_t)off;
+        t->tok_off[v] = off;
         off += 1u + len;
         if (!len) continue;
-        slot = hash_bytes(t->tok_blob + t->tok_off[v] + 1, len) & 1023u;
-        for (k = 0; k < 1024u && t->tok_hash[slot]; k++) slot = (slot + 1u) & 1023u;
-        if (k == 1024u) return TLLM_E_TOKENS;
+        slot = hash_bytes(t->tok_blob + t->tok_off[v] + 1, len) & t->tok_hmask;
+        for (k = 0; k <= t->tok_hmask && t->tok_hash[slot]; k++) slot = (slot + 1u) & t->tok_hmask;
+        if (k > t->tok_hmask) return TLLM_E_TOKENS;
         t->tok_hash[slot] = (uint16_t)(v + 1u);
     }
     return TLLM_OK;
@@ -332,14 +340,24 @@ static void decode(Tllm *t, int prev, int tok, char *out)
 int tllm_open(Tllm *t, uint8_t *arena, uint32_t arena_bytes, uint32_t file_bytes)
 {
     TllmInfo in;
-    Layout L;
-    const uint8_t *p;
-    uint8_t *w;
-    uint32_t l, kv, hs, i;
     int rc = tllm_check(arena, file_bytes, &in);
     if (rc) return rc;
     if (arena_bytes < tllm_arena_bytes(&in)) return TLLM_E_ARENA;
-    if (tllm_crc32(arena + TLLM_HEADER, in.payload, 0) != in.crc) return TLLM_E_CRC;
+    return tllm_open_split(t, arena, file_bytes, arena + al8(in.file_bytes),
+                           arena_bytes - al8(in.file_bytes));
+}
+
+int tllm_open_split(Tllm *t, const uint8_t *file, uint32_t file_bytes,
+                    uint8_t *w, uint32_t work_bytes)
+{
+    TllmInfo in;
+    Layout L;
+    const uint8_t *p;
+    uint32_t l, kv, hs, i;
+    int rc = tllm_check(file, file_bytes, &in);
+    if (rc) return rc;
+    if (work_bytes < in.work_bytes) return TLLM_E_ARENA;
+    if (tllm_crc32(file + TLLM_HEADER, in.payload, 0) != in.crc) return TLLM_E_CRC;
     t->info = in;
     hs = in.dim / in.n_heads;
     kv = hs * in.n_kv_heads;
@@ -347,7 +365,7 @@ int tllm_open(Tllm *t, uint8_t *arena, uint32_t arena_bytes, uint32_t file_bytes
     t->kv_dim = kv;
     t->kv_mul = in.n_heads / in.n_kv_heads;
 
-    p = arena + TLLM_HEADER;
+    p = file + TLLM_HEADER;
 #define TAKE_F(dst, count) do { dst = (const float *)p; p += (count) * 4u; } while (0)
 #define TAKE_M(m, rows, cols) do { (m).s = (const float *)p; p += (rows) * 4u; \
         (m).q = (const int8_t *)p; p += (rows) * (cols); } while (0)
@@ -372,8 +390,8 @@ int tllm_open(Tllm *t, uint8_t *arena, uint32_t arena_bytes, uint32_t file_bytes
 #undef TAKE_M
 
     layout(&in, &L);
-    w = arena + al8(in.file_bytes);
-    t->tok_off = (uint16_t *)(w + L.tok_off);
+    t->tok_off = (uint32_t *)(w + L.tok_off);
+    t->tok_hmask = hash_slots(in.vocab) - 1u;
     t->tok_hash = (uint16_t *)(w + L.tok_hash);
     t->x = (float *)(w + L.x);
     t->xb = (float *)(w + L.xb);

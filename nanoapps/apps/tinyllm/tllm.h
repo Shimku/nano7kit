@@ -64,8 +64,9 @@ typedef struct {
     /* tokenizer */
     const float *tok_score;
     const uint8_t *tok_blob;
-    uint16_t *tok_off;      /* vocab offsets into tok_blob (length byte first) */
-    uint16_t *tok_hash;     /* 1024 slots, token id + 1, 0 = empty */
+    uint32_t *tok_off;      /* vocab offsets into tok_blob (length byte first) */
+    uint16_t *tok_hash;     /* tok_hmask + 1 slots, token id + 1, 0 = empty */
+    uint32_t tok_hmask;
     /* run state (inside the arena, after the file) */
     float *x, *xb, *xb2, *hb, *hb2, *q, *logits;
     int8_t *xq;
@@ -97,6 +98,12 @@ uint32_t tllm_arena_bytes(const TllmInfo *info);
 /* The whole file is at arena[0..file_bytes). Verifies the CRC, then lays
  * out the work area after it. */
 int tllm_open(Tllm *t, uint8_t *arena, uint32_t arena_bytes, uint32_t file_bytes);
+
+/* Same as tllm_open, but the file stays where it is (for example a model
+ * that is already in memory) and only the work area is separate. The file
+ * must stay valid and unchanged while t is in use. */
+int tllm_open_split(Tllm *t, const uint8_t *file, uint32_t file_bytes,
+                    uint8_t *work, uint32_t work_bytes);
 
 /* Start a story. prompt may be empty (the model starts from nothing).
  * temp 0 is greedy. limit caps the positions used (<= seq_len). */
