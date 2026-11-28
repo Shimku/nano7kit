@@ -290,9 +290,31 @@ static void draw_low_memory(void)
     o = put_u(o, (s_need + SLOP) / 1024u);
     put_s(o, " KB");
     text(16, 208, line, 2, C_TEXT);
+#ifdef HB_FS_MAP
+    /* nanort full-memory mode: the model and other packed files use the rest */
+    text(16, 260, "USE A SMALLER", 2, C_TITLE);
+    text(16, 284, "MODEL", 2, C_TITLE);
+    text(16, 330, "HOLD HOME TO GO BACK", 1, C_DIM);
+#else
     text(16, 260, "PAUSE MUSIC OR", 2, C_TITLE);
     text(16, 284, "BLUETOOTH", 2, C_TITLE);
     text(16, 330, "THEN OPEN TINY LLM AGAIN", 1, C_DIM);
+#endif
+}
+
+/* where the model comes from, for the missing and damaged screens */
+static void draw_copy_hint(int y)
+{
+#ifdef HB_FS_MAP
+    text(16, y, "It is packed into nanort.bin.", 1, C_DIM);
+    text(16, y + 12, "Build nanort.bin again, copy", 1, C_DIM);
+    text(16, y + 24, "it to the iPod's iOS folder.", 1, C_DIM);
+    text(16, y + 48, "HOLD HOME TO GO BACK", 1, C_DIM);
+#else
+    text(16, y, "Copy it from the computer", 1, C_DIM);
+    text(16, y + 12, "in Disk Mode:", 1, C_DIM);
+    text(4, y + 34, "./start nabase add 'Tiny LLM'", 1, C_TEXT);
+#endif
 }
 
 static void draw_missing(void)
@@ -300,9 +322,7 @@ static void draw_missing(void)
     draw_message("MODEL FILE", "MISSING", C_AMBERW);
     text(16, 160, "Looked for:", 1, C_DIM);
     text(8, 176, MODEL_PATH, 1, C_TEXT);
-    text(16, 210, "Copy it from the computer", 1, C_DIM);
-    text(16, 222, "in Disk Mode:", 1, C_DIM);
-    text(4, 244, "./start nabase add 'Tiny LLM'", 1, C_TEXT);
+    draw_copy_hint(210);
 }
 
 static void draw_damaged(void)
@@ -313,8 +333,12 @@ static void draw_damaged(void)
     o = put_u(o, (uint32_t)s_err);
     put_s(o, ")");
     text(16, 160, line, 1, C_TEXT);
+#ifdef HB_FS_MAP
+    draw_copy_hint(184);
+#else
     text(16, 184, "Copy it again in Disk Mode:", 1, C_DIM);
     text(4, 206, "./start nabase add 'Tiny LLM'", 1, C_TEXT);
+#endif
 }
 
 /* ---------------- menu ---------------- */
