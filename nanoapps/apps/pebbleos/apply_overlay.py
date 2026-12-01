@@ -584,6 +584,63 @@ PBL_BT_BOND_LISTENER_DEFINE(blob_db_faithful, .added = prv_bond_added);
 """,
     )
 
+    # Samsa runs a guest call to the end in one go. Here the kernel's
+    # threads are fibers on one NanoApps thread, so an app that computes
+    # for long would hold the iPod's frame. Run guest code in slices and
+    # offer a preemption point between them (samsa_preempt_point, defined
+    # in soc/native/posix/nano_host.c). Idempotent: the submodule is not
+    # reset with the main tree.
+    samsa_c = tree / "third_party/samsa/samsa/src/samsa.c"
+    # The submodule copy is not reset with the tree: keep its own file
+    # aside on the first apply and start from it each time.
+    samsa_orig = samsa_c.with_name("samsa.c.nano7-orig")
+    if samsa_c.is_file():
+        if not samsa_orig.exists():
+            if "samsa_preempt_point" in samsa_c.read_text():
+                raise SystemExit(f"{samsa_c}: changed by an older apply; restore it from the submodule")
+            shutil.copyfile(samsa_c, samsa_orig)
+        shutil.copyfile(samsa_orig, samsa_c)
+    if samsa_c.is_file():
+        _replace(
+            samsa_c,
+            """SamsaStop samsa_call_budget(SamsaCpu *c, uint32_t fn, const uint32_t *args, unsigned nargs,
+                            uint32_t *ret, SamsaStopHandler h, void *ctx, uint32_t budget) {""",
+            """/* nano7kit: a host may yield between slices of guest code. */
+__attribute__((weak)) void samsa_preempt_point(void) {}
+#ifndef SAMSA_SLICE_INSNS
+#define SAMSA_SLICE_INSNS 20000u
+#endif
+SamsaStop samsa_call_budget(SamsaCpu *c, uint32_t fn, const uint32_t *args, unsigned nargs,
+                            uint32_t *ret, SamsaStopHandler h, void *ctx, uint32_t budget) {""",
+        )
+        _replace(
+            samsa_c,
+            """        uint32_t n;
+        result = samsa_run(c, budget, &n);
+        budget -= n;
+        if (result == SAMSA_STOP_RETURN) {""",
+            """        uint32_t n;
+        result = samsa_run(c, budget < SAMSA_SLICE_INSNS ? budget : SAMSA_SLICE_INSNS, &n);
+        budget -= n;
+        if (result == SAMSA_STOP_BUDGET && budget) {
+            samsa_preempt_point();
+            continue;
+        }
+        if (result == SAMSA_STOP_RETURN) {""",
+        )
+        # Apps that call the SDK often (drawing, maths helpers) rarely use up
+        # a whole slice, so offer the same point after each SDK call too.
+        _replace(
+            samsa_c,
+            """        result = h(c, result, ctx);
+        if (result != SAMSA_STOP_BUDGET)
+            break;""",
+            """        result = h(c, result, ctx);
+        if (result != SAMSA_STOP_BUDGET)
+            break;
+        samsa_preempt_point();""",
+        )
+
     # Built-in apps of the nano 7G build (pebble/apps/system/nano).
     import json
 

@@ -106,6 +106,16 @@ void samsa_nano_pbw_done(int result, const char *name, uint32_t flags) {
   s_pbw_name[sizeof(s_pbw_name) - 1] = '\0';
 }
 
+/* Between slices of an app's code: let timers, other threads and the
+ * NanoApps frame run, as a tick would on a watch. arch_irq_unlock() yields
+ * to the host every 20 ms and switches threads when one is due. */
+extern unsigned int arch_irq_lock(void);
+extern void arch_irq_unlock(unsigned int key);
+
+void samsa_preempt_point(void) {
+  arch_irq_unlock(arch_irq_lock());
+}
+
 void samsa_pbw_release(void *pbw) {
   (void)pbw;
   s_pbw_state = PBW_DONE;
