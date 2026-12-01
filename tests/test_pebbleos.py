@@ -78,6 +78,75 @@ class TestPebbleosShim(unittest.TestCase):
         self.assertIn("Apache-2.0", src)
 
 
+class TestPebbleosV3Sources(unittest.TestCase):
+    """Third-party apps (Samsa), the nano apps and the iPod devices."""
+
+    def test_samsa_is_on_with_a_host_stack(self):
+        conf = (APP / "overlay" / "pebble" / "boards" / "nano7_emery_normal.conf").read_text()
+        self.assertIn("CONFIG_SAMSA=y", conf)
+        patches = sorted(p.name for p in (APP / "patches").glob("*.patch"))
+        self.assertEqual(patches[:2], ["01-samsa-host-stack.patch", "02-samsa-nano.patch"])
+        two = (APP / "patches" / "02-samsa-nano.patch").read_text()
+        self.assertIn("SAMSA_HOST_STACK_SIZE", two)
+        self.assertIn("samsa_nano_set_app_buffers", two)
+        # Installing does not launch the app or change the watchface.
+        self.assertIn("samsa_nano_pbw_done", two)
+
+    def test_overlay_fingerprint_covers_patches(self):
+        src = (ROOT / "host" / "pebbleos.py").read_text()
+        self.assertIn('"patches"', src)
+        self.assertIn("libclang", src)
+
+    def test_nano_apps_are_registered(self):
+        src = (APP / "apply_overlay.py").read_text()
+        for word in ("NANO_STOPWATCH", "NANO_TIMER", "nano_stopwatch_get_app_info",
+                     "nano_timer_get_app_info", "CONFIG_NANO7"):
+            self.assertIn(word, src)
+        for name in ("stopwatch.c", "timer.c", "nano_devices.c"):
+            self.assertTrue((APP / "overlay" / "pebble" / "apps" / "system" / "nano" / name).is_file())
+
+    def test_ipod_devices_feed_the_kernel(self):
+        host = (APP / "host_hal.c").read_text()
+        for call in ("hb_battery_level_0_to_15", "hb_accel_read_milli_g", "hb_media_state",
+                     "hb_media_toggle", "hb_media_next", "hb_media_prev", "pbl_nano_sensors",
+                     "pbl_nano_media_take_command"):
+            self.assertIn(call, host)
+        # Player calls run on the NanoApps thread, after the kernel's turn.
+        tick = host[host.index("void pebbleos_host_tick"):]
+        self.assertLess(tick.index("pbl_nano_kernel_run"), tick.index("prv_media_out"))
+        dev = (APP / "overlay" / "pebble" / "apps" / "system" / "nano" / "nano_devices.c").read_text()
+        for call in ("music_set_connected_server", "pbl_charger_sim_set", "pbl_accel_sim_feed",
+                     "event_put_isr"):
+            self.assertIn(call, dev)
+
+    def test_pbws_come_from_the_ipod_folder(self):
+        host = (APP / "host_hal.c").read_text()
+        self.assertIn('"/Apps/Data/PebbleOS/apps"', host)
+        self.assertIn('"/Apps/Data/PebbleOS/apps-log.txt"', host)
+
+    def test_slim_pbw_keeps_one_platform(self):
+        import tempfile
+        import zipfile
+        sys.path.insert(0, str(APP))
+        import slim_pbw
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "a.pbw", Path(td) / "b.pbw"
+            with zipfile.ZipFile(src, "w") as z:
+                for n in ("appinfo.json", "pebble-js-app.js", "emery/pebble-app.bin",
+                          "emery/app_resources.pbpack", "basalt/pebble-app.bin", "chalk/pebble-app.bin"):
+                    z.writestr(n, b"x" * 100)
+            slim_pbw.slim(str(src), str(dst))
+            with zipfile.ZipFile(dst) as z:
+                self.assertEqual(sorted(z.namelist()),
+                                 ["appinfo.json", "emery/app_resources.pbpack", "emery/pebble-app.bin"])
+            with zipfile.ZipFile(src, "w") as z:
+                for n in ("appinfo.json", "basalt/pebble-app.bin", "aplite/pebble-app.bin"):
+                    z.writestr(n, b"x")
+            slim_pbw.slim(str(src), str(dst))
+            with zipfile.ZipFile(dst) as z:
+                self.assertEqual(sorted(z.namelist()), ["appinfo.json", "basalt/pebble-app.bin"])
+
+
 def _tool(name):
     """An arm-none-eabi binutil from PATH or the usual toolchain folders."""
     import shutil
@@ -111,8 +180,9 @@ class TestPebbleosImage(unittest.TestCase):
         self.assertEqual(align, 16)
         self.assertGreater(image, 400 * 1024)
         self.assertGreater(count, 100)
-        # The loader allocates `span` as one block; stay well under 2 MB.
-        self.assertLess(span, 1600 * 1024)
+        # The loader allocates `span` as one block. At the tight level the
+        # largest block is 2 MB; keep about 0.25 MB of it free.
+        self.assertLess(span, 1800 * 1024)
         self.assertEqual(len(data), 24 + image + count * 4)
 
     @unittest.skipUnless(ELF.is_file(), "needs ./start sdk build pebbleos")
@@ -247,11 +317,33 @@ class TestPebbleosBoot(unittest.TestCase):
             "badres": _run(td, "badres", face, TIGHT, fs_badres),
             "corrupt": _run(td, "corrupt", face, TIGHT, fs_corrupt),
             "lowmem": _run(td, "lowmem", "1\nshot face\n", None, None, largest=262144),
+            # The Music app drives the iPod's player: Select, Down, Up.
+            # Music is first in the menu while the iPod plays.
+            "music": _run(td, "music", "300\nclick select\n100\nclick select\n200\nshot music\n"
+                          "click select\n100\nclick down\n100\nclick up\n100\nclick select\n100\nshot music2\n",
+                          ROOMY, _copy_data(td / "fs-music")),
+            # Down through the menu to Timer, open it, take a minute off.
+            "timer": _run(td, "timer", "300\nclick select\n100\n" + "click down\n60\n" * 11 +
+                          "shot menu\nclick select\n120\nshot timer\nclick down\n60\nclick down\n60\nshot timer2\n",
+                          TIGHT, _copy_data(td / "fs-timer")),
         }
+        pbws = os.environ.get("PEBBLEOS_TEST_PBWS")
+        if pbws:
+            import shutil
+            fs_apps = _copy_data(td / "fs-apps")
+            (fs_apps / "apps").mkdir()
+            for f in sorted(Path(pbws).glob("*.pbw")):
+                shutil.copy2(f, fs_apps / "apps" / f.name)
+            runs["apps"] = _run(td, "apps", "500\nshot face\n", TIGHT, fs_apps, save=td / "fs-apps-saved")
         cls.out = {}
         for name, proc in runs.items():
             cls.out[name] = proc.communicate()[0]
             cls.out[name + ".rc"] = proc.returncode
+        if "apps" in runs:
+            proc = _run(td, "apps2", "300\nshot face\n", ROOMY, td / "fs-apps-saved",
+                        save=td / "fs-apps-saved2")
+            cls.out["apps2"] = proc.communicate()[0]
+            cls.out["apps2.rc"] = proc.returncode
         # Second boot from the file system the first boot left behind.
         proc = _run(td, "second", face, ROOMY, td / "fs-saved")
         cls.out["second"] = proc.communicate()[0]
@@ -336,6 +428,36 @@ class TestPebbleosBoot(unittest.TestCase):
         # PebbleOS finds the CRC mismatch and asks to reset; the app shows
         # a plain screen instead of a frozen panel.
         self.assertIn(self.kind("badres", "face"), ("stopped",), self.out["badres"])
+
+    def test_music_app_drives_the_ipod_player(self):
+        out = self.out["music"]
+        self.assertEqual(self.out["music.rc"], 0, out)
+        # PebbleOS ignores keys while a window slides in, which takes up
+        # to about 150 emulator frames (docs/PEBBLEOS.md), so the first
+        # Select, 100 frames after Music opens, does nothing.
+        self.assertIn("media calls: next prev pause", out)
+
+    def test_timer_opens_and_counts(self):
+        self.assertEqual(self.out["timer.rc"], 0, self.out["timer"])
+        self.assertEqual(self.kind("timer", "menu"), "launcher", self.out["timer"])
+        self.kind("timer", "timer")
+        self.assertNotEqual((self.td / "timer" / "menu.png").read_bytes(),
+                            (self.td / "timer" / "timer.png").read_bytes())
+        self.assertNotEqual((self.td / "timer" / "timer.png").read_bytes(),
+                            (self.td / "timer" / "timer2.png").read_bytes())
+
+    @unittest.skipUnless(os.environ.get("PEBBLEOS_TEST_PBWS"),
+                         "set PEBBLEOS_TEST_PBWS to a folder of .pbw files (not in the repo)")
+    def test_pbws_install_at_tight_memory_then_skip(self):
+        out = self.out["apps"]
+        self.assertEqual(self.out["apps.rc"], 0, out)
+        log = (self.td / "fs-apps-saved" / "apps-log.txt").read_text()
+        n = len(list(Path(os.environ["PEBBLEOS_TEST_PBWS"]).glob("*.pbw")))
+        self.assertEqual(log.count("installed "), n, log)
+        self.assertIn("app memory: ", log)
+        log2 = (self.td / "fs-apps-saved2" / "apps-log.txt").read_text()
+        self.assertEqual(log2.count("already there"), n, log2)
+        self.assertEqual(self.kind("apps2", "face"), "watchface", self.out["apps2"])
 
     def test_low_memory_screen(self):
         self.assertEqual(self.kind("lowmem", "face"), "low-memory", self.out["lowmem"])

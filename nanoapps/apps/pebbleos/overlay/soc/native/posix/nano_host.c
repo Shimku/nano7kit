@@ -86,3 +86,90 @@ void pbl_nano_kernel_run(void) {
 bool pbl_nano_wants_reboot(void) {
   return s_reboot;
 }
+
+/* Third-party apps: the host hands over .pbw files one at a time. */
+#ifdef CONFIG_SAMSA
+extern bool samsa_pbw_install(const void *pbw, size_t len);
+extern void samsa_nano_set_app_buffers(void *scratch, size_t scratch_size, void *arena,
+                                       size_t arena_size);
+
+enum { PBW_IDLE, PBW_BUSY, PBW_DONE };
+static volatile int s_pbw_state;
+static int s_pbw_result;
+static char s_pbw_name[32];
+static uint32_t s_pbw_flags;
+
+void samsa_nano_pbw_done(int result, const char *name, uint32_t flags) {
+  s_pbw_result = result;
+  s_pbw_flags = flags;
+  strncpy(s_pbw_name, name ? name : "", sizeof(s_pbw_name) - 1);
+  s_pbw_name[sizeof(s_pbw_name) - 1] = '\0';
+}
+
+void samsa_pbw_release(void *pbw) {
+  (void)pbw;
+  s_pbw_state = PBW_DONE;
+}
+
+void pbl_nano_samsa_buffers(void *scratch, size_t scratch_size, void *arena, size_t arena_size) {
+  samsa_nano_set_app_buffers(scratch, scratch_size, arena, arena_size);
+}
+
+int pbl_nano_pbw_offer(const void *pbw, size_t len) {
+  if (s_pbw_state != PBW_IDLE || s_reboot) {
+    return 0;
+  }
+  s_pbw_result = 0;
+  s_pbw_name[0] = '\0';
+  s_pbw_flags = 0;
+  s_pbw_state = PBW_BUSY;
+  if (!samsa_pbw_install(pbw, len)) {
+    s_pbw_state = PBW_IDLE;
+    return 0;
+  }
+  return 1;
+}
+
+int pbl_nano_pbw_poll(int *result, char *name, size_t name_size, uint32_t *flags) {
+  if (s_pbw_state != PBW_DONE) {
+    return 0;
+  }
+  *result = s_pbw_result;
+  if (name_size) {
+    strncpy(name, s_pbw_name, name_size - 1);
+    name[name_size - 1] = '\0';
+  }
+  *flags = s_pbw_flags;
+  s_pbw_state = PBW_IDLE;
+  return 1;
+}
+
+int pbl_nano_has_samsa(void) {
+  return 1;
+}
+#else
+void pbl_nano_samsa_buffers(void *scratch, size_t scratch_size, void *arena, size_t arena_size) {
+  (void)scratch;
+  (void)scratch_size;
+  (void)arena;
+  (void)arena_size;
+}
+
+int pbl_nano_pbw_offer(const void *pbw, size_t len) {
+  (void)pbw;
+  (void)len;
+  return 0;
+}
+
+int pbl_nano_pbw_poll(int *result, char *name, size_t name_size, uint32_t *flags) {
+  (void)result;
+  (void)name;
+  (void)name_size;
+  (void)flags;
+  return 0;
+}
+
+int pbl_nano_has_samsa(void) {
+  return 0;
+}
+#endif

@@ -1,0 +1,214 @@
+diff --git a/subsys/samsa/Kconfig b/subsys/samsa/Kconfig
+index 5c48900..f930a24 100644
+--- a/subsys/samsa/Kconfig
++++ b/subsys/samsa/Kconfig
+@@ -14,6 +14,16 @@ config SAMSA
+ 
+ if SAMSA
+ 
++config SAMSA_HOST_STACK_SIZE
++    int "Stack of the interpreter and the firmware it calls (bytes)"
++    depends on ARCH_POSIX_FIBERS_SETJMP
++    default 16384
++    help
++      When kernel threads are fibers on the stacks the firmware gives
++      them, the task of a process Samsa runs gets this stack in the
++      process's RAM, besides the stack its ARM code runs on. The app and
++      worker RAM grow by as much.
++
+ module = SAMSA
+ module-str = Samsa
+ source "subsys/logging/Kconfig.template.log_level"
+diff --git a/subsys/samsa/samsa_pbw.c b/subsys/samsa/samsa_pbw.c
+index 743c336..543c84c 100644
+--- a/subsys/samsa/samsa_pbw.c
++++ b/subsys/samsa/samsa_pbw.c
+@@ -81,6 +81,10 @@ typedef struct {
+   ZipEntry res;
+   PebbleProcessInfo info;
+   AppInstallId id;
++#ifdef CONFIG_NANO7
++  // 0 failed, 1 installed, 2 was already installed.
++  int result;
++#endif
+ } Install;
+ 
+ static Install s_install;
+@@ -289,7 +293,16 @@ static bool prv_write_file(const char *name, const ZipEntry *entry) {
+ // ----------------------------------------------------------------------------
+ // Installing
+ 
++#ifdef CONFIG_NANO7
++// The nano 7G host installs the .pbw files of a folder at start, one after
++// the other: it is told how each went, and nothing launches.
++extern void samsa_nano_pbw_done(int result, const char *name, uint32_t flags);
++#endif
++
+ static void prv_finish(Install *install) {
++#ifdef CONFIG_NANO7
++  samsa_nano_pbw_done(install->result, install->info.name, install->info.flags);
++#endif
+   samsa_pbw_release((void *)install->pbw);
+   *install = (Install){};
+ }
+@@ -316,10 +329,14 @@ static void prv_install_files(void *data) {
+   }
+   if (ok) {
+     PBL_LOG_INFO("Installed %s as app %" PRId32, install->info.name, install->id);
++#ifdef CONFIG_NANO7
++    install->result = 1;
++#else
+     if (install->info.flags & PROCESS_INFO_WATCH_FACE) {
+       watchface_set_default_install_id(install->id);
+     }
+     app_manager_put_launch_app_event(&(AppLaunchEventConfig){.id = install->id});
++#endif
+   }
+   prv_finish(install);
+ }
+@@ -439,6 +456,20 @@ static void prv_install(void *data) {
+     return;
+   }
+ 
++#ifdef CONFIG_NANO7
++  // The host offers every .pbw of its folder at each start: one already
++  // installed at this version is left as it is.
++  {
++    AppDBEntry have;
++    if (app_db_get_app_entry_for_uuid((const Uuid *)&install->info.uuid, &have) == 0 &&
++        memcmp(&have.app_version, &install->info.process_version, sizeof(have.app_version)) == 0) {
++      PBL_LOG_INFO("%s is already installed", install->info.name);
++      install->result = 2;
++      prv_finish(install);
++      return;
++    }
++  }
++#endif
+   AppDBEntry entry = {
+     .info_flags = install->info.flags,
+     .icon_resource_id = install->info.icon_resource_id,
+diff --git a/subsys/samsa/samsa_runtime.c b/subsys/samsa/samsa_runtime.c
+index 6f4eac2..19ad838 100644
+--- a/subsys/samsa/samsa_runtime.c
++++ b/subsys/samsa/samsa_runtime.c
+@@ -30,8 +30,10 @@ extern char __WORKER_RAM_end__[];
+ #define MAX_OBJS      1024
+ #define MAX_OPAQUE    256
+ 
++#ifndef CONFIG_NANO7
+ #define APP_SCRATCH_SIZE    (256 * 1024)
+ #define APP_ARENA_SIZE      (256 * 1024)
++#endif
+ #define WORKER_SCRATCH_SIZE (32 * 1024)
+ #define WORKER_ARENA_SIZE   (32 * 1024)
+ 
+@@ -81,15 +83,26 @@ typedef struct {
+ 
+   uint32_t scratch_used;
+   size_t arena_used;
+-  Obj objs[MAX_OBJS];
++  Obj *objs;
+   unsigned num_objs;
+   // Set while converting objects the firmware keeps, which marks everything
+   // they point to as kept too.
+   bool retaining;
+ } Process;
+ 
++#ifdef CONFIG_NANO7
++// The app's scratch and arena come from the host when the kernel starts,
++// sized to the memory there is (samsa_nano_set_app_buffers()).
++static uint8_t *s_app_scratch;
++static uint32_t s_app_scratch_size;
++static uint8_t *s_app_arena;
++static size_t s_app_arena_size;
++#else
+ static uint8_t s_app_scratch[APP_SCRATCH_SIZE] __attribute__((aligned(8)));
+ static uint8_t s_app_arena[APP_ARENA_SIZE] __attribute__((aligned(16)));
++#endif
++static Obj s_app_objs[MAX_OBJS];
++static Obj s_worker_objs[MAX_OBJS];
+ static uint8_t s_worker_scratch[WORKER_SCRATCH_SIZE] __attribute__((aligned(8)));
+ static uint8_t s_worker_arena[WORKER_ARENA_SIZE] __attribute__((aligned(16)));
+ 
+@@ -102,10 +115,13 @@ static Process s_processes[] = {
+     .ram_base = UINT32_C(0x20000000),
+     .scratch_base = UINT32_C(0x30000000),
+     .handles_base = UINT32_C(0x40000000),
++#ifndef CONFIG_NANO7
+     .scratch = s_app_scratch,
+     .scratch_size = sizeof(s_app_scratch),
+     .arena = s_app_arena,
+     .arena_size = sizeof(s_app_arena),
++#endif
++    .objs = s_app_objs,
+   },
+   {
+     .name = "Worker",
+@@ -119,9 +135,40 @@ static Process s_processes[] = {
+     .scratch_size = sizeof(s_worker_scratch),
+     .arena = s_worker_arena,
+     .arena_size = sizeof(s_worker_arena),
++    .objs = s_worker_objs,
+   },
+ };
+ 
++#ifdef CONFIG_NANO7
++void samsa_nano_set_app_buffers(void *scratch, size_t scratch_size, void *arena,
++                                size_t arena_size) {
++  s_processes[0].scratch = scratch;
++  s_processes[0].scratch_size = scratch_size;
++  s_processes[0].arena = arena;
++  s_processes[0].arena_size = arena_size;
++}
++#endif
++
++#ifdef CONFIG_NANO7
++// Most of the scratch, arena and objects an app used, for sizing them.
++uint32_t g_samsa_nano_peak[3];
++
++static void samsa_nano_note_peak(const Process *p) {
++  if (p->task != PebbleTask_App) {
++    return;
++  }
++  if (p->scratch_used > g_samsa_nano_peak[0]) {
++    g_samsa_nano_peak[0] = p->scratch_used;
++  }
++  if (p->arena_used > g_samsa_nano_peak[1]) {
++    g_samsa_nano_peak[1] = p->arena_used;
++  }
++  if (p->num_objs > g_samsa_nano_peak[2]) {
++    g_samsa_nano_peak[2] = p->num_objs;
++  }
++}
++#endif
++
+ static Process *prv_process_for_task(PebbleTask task) {
+   return task == PebbleTask_Worker ? &s_processes[1] : &s_processes[0];
+ }
+@@ -672,6 +719,9 @@ static void prv_reset(Process *p) {
+   p->next_opaque = 0;
+   memset(p->ints, 0, sizeof(p->ints));
+   p->next_int = 0;
++#ifdef CONFIG_NANO7
++  samsa_nano_note_peak(p);
++#endif
+   p->scratch_used = 0;
+   p->arena_used = 0;
+   p->num_objs = 0;
+@@ -736,4 +786,16 @@ void process_runtime_run(const PebbleProcessMd *app_md, PebbleTask task, void *e
+   uint32_t ret;
+   samsa_call_guest(entry_g, nullptr, 0, &ret);
+   p->running = false;
++#ifdef CONFIG_NANO7
++  samsa_nano_note_peak(p);
++#endif
++}
++
++size_t process_runtime_host_stack_size(const PebbleProcessMd *app_md) {
++#ifdef CONFIG_SAMSA_HOST_STACK_SIZE
++  return (app_md->process_storage == ProcessStorageBuiltin) ? 0 : CONFIG_SAMSA_HOST_STACK_SIZE;
++#else
++  // Host threads have stacks of their own
++  return 0;
++#endif
+ }

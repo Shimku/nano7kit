@@ -19,8 +19,13 @@ Files here:
 
 - `pebbleos.c`: the NanoApps side (screen, touch areas, memory check, the plain
   error screens, putting .data back on a relaunch)
-- `host_hal.c`: time, the file-backed flash under `/Apps/Data/PebbleOS`, and
-  starting the kernel
+- `host_hal.c`: time, the file-backed flash under `/Apps/Data/PebbleOS`,
+  starting the kernel, installing `.pbw` files from `/Apps/Data/PebbleOS/apps`,
+  and the iPod's battery, motion sensor and player
+- `patches/`: changes to the fetched tree as diffs (Samsa host stack and
+  nano buffers, Music without volume keys)
+- `overlay/pebble/apps/system/nano/`: Stopwatch, Timer and the device glue
+- `slim_pbw.py`: keeps only the part of a `.pbw` this build uses
 - `overlay/`, `apply_overlay.py`: the nano7_emery board and the patches
   applied to the fetched PebbleOS tree
 - `pebbleos.ld`: the relocatable link for `mkrelocapp`

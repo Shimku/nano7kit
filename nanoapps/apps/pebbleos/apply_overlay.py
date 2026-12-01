@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
 OVERLAY = APP / "overlay"
+# Changes to upstream files too large for anchored replacements, applied
+# in name order with git apply.
+PATCHES = APP / "patches"
 
 
 def _replace(path: Path, old: str, new: str, *, required: bool = True) -> None:
@@ -31,6 +35,8 @@ def apply(tree: Path) -> None:
         dest = tree / src.relative_to(OVERLAY)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
+    for patch in sorted(PATCHES.glob("*.patch")):
+        subprocess.check_call(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=tree)
 
     _replace(
         tree / "kernel/arch/posix/Kconfig",
@@ -577,6 +583,24 @@ PBL_BT_BOND_LISTENER_DEFINE(blob_db_faithful, .added = prv_bond_added);
 #endif
 """,
     )
+
+    # Built-in apps of the nano 7G build (pebble/apps/system/nano).
+    import json
+
+    reg = tree / "pebble/shell/normal/system_app_registry_list.json"
+    data = json.loads(reg.read_text())
+    used = {e["id"] for e in data["system_apps"]} | {e["id"] for e in data["resource_apps"]}
+    for app_id, enum, md_fn in (
+        (-150, "NANO_STOPWATCH", "nano_stopwatch_get_app_info"),
+        (-151, "NANO_TIMER", "nano_timer_get_app_info"),
+    ):
+        if app_id in used:
+            raise SystemExit(f"{reg}: app id {app_id} is taken")
+        data["system_apps"].append(
+            {"id": app_id, "enum": enum, "md_fn": md_fn, "ifdefs": ["CONFIG_NANO7"],
+             "color_argb8": "GColorVividCeruleanARGB8" if app_id == -150 else "GColorChromeYellowARGB8"}
+        )
+    reg.write_text(json.dumps(data, indent=2) + "\n")
 
     print(f"Applied nano7_emery overlay onto {tree}")
 

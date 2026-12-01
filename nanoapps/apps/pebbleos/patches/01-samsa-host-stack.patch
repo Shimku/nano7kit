@@ -1,0 +1,124 @@
+diff --git a/pebble/process_management/app_manager.c b/pebble/process_management/app_manager.c
+index d87792c..55dbf27 100644
+--- a/pebble/process_management/app_manager.c
++++ b/pebble/process_management/app_manager.c
+@@ -356,6 +356,17 @@ static bool prv_app_start(const PebbleProcessMd *app_md, const void *args,
+     }
+   }
+ 
++  // A runtime interpreting the app runs, with the firmware it calls, on a stack of its own
++  const size_t host_stack_size = process_runtime_host_stack_size(app_md);
++  void *host_stack = nullptr;
++  if (host_stack_size != 0U) {
++    host_stack = memory_segment_split(&app_ram, nullptr, host_stack_size);
++    if (host_stack == nullptr) {
++      PBL_LOG_ERR("No room for the app runtime's stack");
++      return false;
++    }
++  }
++
+   // Synchronously handle process start since its new state is needed for app state initialization
+   timeline_peek_handle_process_start();
+ 
+@@ -413,8 +424,8 @@ static bool prv_app_start(const PebbleProcessMd *app_md, const void *args,
+     .prio = CONFIG_APP_THREAD_PRIO,
+     .privileged = true,
+     .user_stack = prv_has_user_stack(app_md),
+-    .stack = (char *)stack - stack_guard_size,
+-    .stack_size = stack_size + stack_guard_size,
++    .stack = (host_stack != nullptr) ? host_stack : (char *)stack - stack_guard_size,
++    .stack_size = (host_stack != nullptr) ? host_stack_size : stack_size + stack_guard_size,
+   };
+ 
+   PBL_LOG_DBG("Starting %s", task_name);
+diff --git a/pebble/process_management/process_runtime.c b/pebble/process_management/process_runtime.c
+index 2a32ff0..364696c 100644
+--- a/pebble/process_management/process_runtime.c
++++ b/pebble/process_management/process_runtime.c
+@@ -23,3 +23,7 @@ PBL_WEAK void process_runtime_run(const PebbleProcessMd *app_md, PebbleTask task
+   const PebbleMain main_func = entry;
+   main_func();
+ }
++
++PBL_WEAK size_t process_runtime_host_stack_size(const PebbleProcessMd *app_md) {
++  return 0;
++}
+diff --git a/pebble/process_management/process_runtime.h b/pebble/process_management/process_runtime.h
+index 58d54a3..d6ae772 100644
+--- a/pebble/process_management/process_runtime.h
++++ b/pebble/process_management/process_runtime.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ #include <kernel/pebble_tasks.h>
+@@ -23,3 +24,8 @@ uint32_t process_runtime_sdk_table(PebbleTask task);
+ //! main function returns.
+ void process_runtime_run(const PebbleProcessMd *app_md, PebbleTask task, void *entry,
+                          void *stack_top);
++
++//! Size of a stack of its own a runtime needs to run a process on, with the
++//! firmware the process calls, besides the stack the process's code runs on;
++//! 0 to run on the process's stack. Carved from the process's RAM.
++size_t process_runtime_host_stack_size(const PebbleProcessMd *app_md);
+diff --git a/pebble/process_management/ram_native.c b/pebble/process_management/ram_native.c
+index d1f0bc5..37ce8a4 100644
+--- a/pebble/process_management/ram_native.c
++++ b/pebble/process_management/ram_native.c
+@@ -13,8 +13,17 @@
+   __asm__(                                        \
+       ".globl " PRV_SYM(_end) "\n.set " PRV_SYM(_end) ", " PRV_SYM(_start) " + " PRV_XSTR(_size))
+ 
+-#define PRV_WORKER_RAM_SIZE (CONFIG_WORKER_RAM_SEGMENT_SIZE + CONFIG_WORKER_RAM_RUNTIME_SIZE)
+-#define PRV_APP_RAM_SIZE    (CONFIG_APP_RAM_4X_SEGMENT_SIZE + CONFIG_APP_RAM_4X_RUNTIME_SIZE)
++// A runtime that interprets processes on fibers runs them on a stack of its own.
++#if defined(CONFIG_SAMSA_HOST_STACK_SIZE)
++#define PRV_HOST_STACK_SIZE CONFIG_SAMSA_HOST_STACK_SIZE
++#else
++#define PRV_HOST_STACK_SIZE 0
++#endif
++
++#define PRV_WORKER_RAM_SIZE \
++  (CONFIG_WORKER_RAM_SEGMENT_SIZE + CONFIG_WORKER_RAM_RUNTIME_SIZE + PRV_HOST_STACK_SIZE)
++#define PRV_APP_RAM_SIZE \
++  (CONFIG_APP_RAM_4X_SEGMENT_SIZE + CONFIG_APP_RAM_4X_RUNTIME_SIZE + PRV_HOST_STACK_SIZE)
+ 
+ PRV_REGION(__WORKER_RAM__, __WORKER_RAM_end__, PRV_WORKER_RAM_SIZE);
+ PRV_REGION(__APP_RAM__, __APP_RAM_end__, PRV_APP_RAM_SIZE);
+diff --git a/pebble/process_management/worker_manager.c b/pebble/process_management/worker_manager.c
+index cf0bfd5..cf360d3 100644
+--- a/pebble/process_management/worker_manager.c
++++ b/pebble/process_management/worker_manager.c
+@@ -204,6 +204,18 @@ bool worker_manager_launch_new_worker_with_args(const PebbleProcessMd *app_md, c
+     return false;
+   }
+ 
++  // A runtime interpreting the worker runs, with the firmware it calls, on a stack of its own
++  const size_t host_stack_size = process_runtime_host_stack_size(app_md);
++  void *host_stack = nullptr;
++  if (host_stack_size != 0U) {
++    host_stack = memory_segment_split(&worker_ram, nullptr, host_stack_size);
++    if (host_stack == nullptr) {
++      PBL_LOG_ERR("No room for the worker runtime's stack");
++      prv_abort_launch();
++      return false;
++    }
++  }
++
+   // The rest of worker_ram is available for worker state to use as it sees fit.
+   if (!worker_state_configure(&worker_ram)) {
+     PBL_LOG_ERR("Worker state configuration failed");
+@@ -234,8 +246,8 @@ bool worker_manager_launch_new_worker_with_args(const PebbleProcessMd *app_md, c
+     .prio = CONFIG_WORKER_THREAD_PRIO,
+     .privileged = true,
+     .user_stack = prv_has_user_stack(app_md),
+-    .stack = (char *)stack - stack_guard_size,
+-    .stack_size = stack_size + stack_guard_size,
++    .stack = (host_stack != nullptr) ? host_stack : (char *)stack - stack_guard_size,
++    .stack_size = (host_stack != nullptr) ? host_stack_size : stack_size + stack_guard_size,
+   };
+ 
+   PBL_LOG_DBG("Starting %s", task_name);

@@ -9,7 +9,18 @@
 #include <pbl/nano_hal.h>
 #include <posix_host.h>
 
+/* Set Time / Set Date in PebbleOS move the watch's clock away from the
+ * iPod's by an offset. The host keeps it in /Apps/Data/PebbleOS so it lasts;
+ * the iPod's own clock is never changed. */
 static int64_t s_offset_s;
+
+int64_t pbl_nano_rtc_offset(void) {
+  return s_offset_s;
+}
+
+void pbl_nano_rtc_set_offset(int64_t offset_s) {
+  s_offset_s = offset_s;
+}
 
 void RTC_WriteBackupRegister(uint32_t reg_id, uint32_t value) {
   if (reg_id < POSIX_HOST_RETAINED_WORDS) {

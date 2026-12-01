@@ -26,6 +26,27 @@
 #define MAX_SLOTS  4
 #define AUX_SLOTS  3
 
+/* Third-party apps (.pbw) run in the Samsa interpreter, which needs a
+ * scratch area and an arena for the app's view of firmware objects. They
+ * share the aux block with the kernel heap and the flash slots, sized to
+ * the room there is: first the largest that fits with all flash slots. */
+#define APPS_DIR    "/Apps/Data/PebbleOS/apps"
+#define APPS_LOG    "/Apps/Data/PebbleOS/apps-log.txt"
+#define CLOCK_FILE  "/Apps/Data/PebbleOS/clock-offset.txt"
+#define MAX_PBWS    48
+#define PBW_MAX     (1024u * 1024u)
+#define NAME_MAX_   64
+
+struct aux_plan {
+    uint32_t samsa_kib; /* each of scratch and arena */
+    int slots;
+};
+
+static const struct aux_plan s_plans[] = {
+    {256, 3}, {192, 3}, {128, 3}, {128, 2}, {128, 1}, {128, 0},
+    {0, 3}, {0, 2}, {0, 1}, {0, 0},
+};
+
 struct bank_slot {
     uint8_t *buf;
     int id;
@@ -33,12 +54,25 @@ struct bank_slot {
     uint32_t used;
 };
 
+static void prv_clock_load(void);
+
 static uint8_t s_bank0[BANK_SIZE];
 static struct bank_slot s_slots[MAX_SLOTS];
 static int s_nslots;
 static uint32_t s_clock;
 static int s_started;
 static void *s_aux;
+static uint32_t s_samsa_kib;
+
+/* .pbw files in APPS_DIR, offered to the kernel one at a time. */
+static char s_pbw_names[MAX_PBWS][NAME_MAX_];
+static int s_pbw_count;
+static int s_pbw_next;
+static int s_pbw_busy;
+static void *s_pbw_buf;
+static char s_log[4096];
+static uint32_t s_log_len;
+static int s_log_dirty;
 
 static uint64_t prv_monotonic_us(void)
 {
@@ -276,9 +310,144 @@ static void prv_slots_init(uint8_t *extra, int count)
     }
 }
 
+static void prv_log(const char *a, const char *b, const char *c)
+{
+    const char *parts[3];
+    int i;
+    parts[0] = a; parts[1] = b; parts[2] = c;
+    for (i = 0; i < 3; i++) {
+        const char *s = parts[i];
+        while (s && *s && s_log_len < sizeof(s_log) - 2)
+            s_log[s_log_len++] = *s++;
+    }
+    s_log[s_log_len++] = '\n';
+    s_log_dirty = 1;
+}
+
+static void prv_u32(char *out, uint32_t v)
+{
+    char tmp[12];
+    int n = 0, i;
+    do { tmp[n++] = (char)('0' + v % 10u); v /= 10u; } while (v && n < 11);
+    for (i = 0; i < n; i++)
+        out[i] = tmp[n - 1 - i];
+    out[n] = 0;
+}
+
+static int prv_is_pbw(const char *name)
+{
+    uint32_t n = (uint32_t)strlen(name);
+    const char *e;
+    if (n < 5 || n >= NAME_MAX_ || name[0] == '.')
+        return 0;
+    e = name + n - 4;
+    return e[0] == '.' && (e[1] | 32) == 'p' && (e[2] | 32) == 'b' && (e[3] | 32) == 'w';
+}
+
+/* The .pbw files of APPS_DIR in name order, so installs go the same way
+ * each time. */
+static void prv_scan_pbws(void)
+{
+    hb_dir_t d;
+    char name[160];
+    bool is_dir;
+    int i, j;
+    s_pbw_count = 0;
+    s_pbw_next = 0;
+    if (!hb_fs_is_dir(APPS_DIR))
+        return;
+    if (!hb_fs_dir_open(&d, APPS_DIR, false))
+        return;
+    while (s_pbw_count < MAX_PBWS && hb_fs_dir_next(&d, name, sizeof name, &is_dir)) {
+        const char *base = name, *s;
+        if (is_dir)
+            continue;
+        for (s = name; *s; s++)
+            if (*s == '/')
+                base = s + 1;
+        if (!prv_is_pbw(base))
+            continue;
+        strcpy(s_pbw_names[s_pbw_count++], base);
+    }
+    hb_fs_dir_close(&d);
+    for (i = 1; i < s_pbw_count; i++)
+        for (j = i; j > 0 && strcmp(s_pbw_names[j - 1], s_pbw_names[j]) > 0; j--) {
+            char tmp[NAME_MAX_];
+            strcpy(tmp, s_pbw_names[j]);
+            strcpy(s_pbw_names[j], s_pbw_names[j - 1]);
+            strcpy(s_pbw_names[j - 1], tmp);
+        }
+}
+
+static void prv_pbw_free(void)
+{
+    if (s_pbw_buf) {
+        hb_os_free(s_pbw_buf);
+        s_pbw_buf = 0;
+    }
+}
+
+/* One step of installing the folder's apps, once per frame. */
+static void prv_pbw_step(void)
+{
+    char path[sizeof(APPS_DIR) + NAME_MAX_ + 2];
+    char name[32];
+    uint32_t size, flags;
+    int result;
+    if (s_pbw_busy) {
+        if (!pbl_nano_pbw_poll(&result, name, sizeof name, &flags))
+            return;
+        s_pbw_busy = 0;
+        prv_pbw_free();
+        if (result == 1)
+            prv_log("installed ", name[0] ? name : s_pbw_names[s_pbw_next - 1],
+                    (flags & 1u) ? " (watchface)" : " (app)");
+        else if (result == 2)
+            prv_log("already there: ", name[0] ? name : s_pbw_names[s_pbw_next - 1], "");
+        else
+            prv_log("could not install ", s_pbw_names[s_pbw_next - 1],
+                    ": not a Pebble app for this watch, or no room left");
+    }
+    if (s_pbw_next >= s_pbw_count) {
+        if (s_log_dirty) {
+            char n[12];
+            prv_u32(n, s_samsa_kib);
+            prv_log("app memory: ", n, " KiB scratch + arena each");
+            hb_fs_write(APPS_LOG, s_log, s_log_len);
+            s_log_dirty = 0;
+        }
+        return;
+    }
+    {
+        const char *base = s_pbw_names[s_pbw_next++];
+        char *p = path;
+        const char *s = APPS_DIR "/";
+        while (*s) *p++ = *s++;
+        s = base;
+        while (*s) *p++ = *s++;
+        *p = 0;
+        size = hb_fs_size(path);
+        if (size < 64 || size > PBW_MAX) {
+            prv_log("skipped ", base, ": too big, add it with the copy script (--add-app)");
+            return;
+        }
+        s_pbw_buf = hb_os_alloc(size);
+        if (!s_pbw_buf) {
+            prv_log("skipped ", base, ": not enough free memory to read it (add it with the copy script --add-app, or close other apps)");
+            return;
+        }
+        if (hb_fs_read(path, s_pbw_buf, size) != size || !pbl_nano_pbw_offer(s_pbw_buf, size)) {
+            prv_pbw_free();
+            prv_log("skipped ", base, ": could not read it");
+            return;
+        }
+        s_pbw_busy = 1;
+    }
+}
+
 int pebbleos_host_start(void)
 {
-    int extra;
+    int plan;
     if (s_started)
         return 1;
     hb_fs_mkdir(DATA_DIR);
@@ -291,17 +460,28 @@ int pebbleos_host_start(void)
         HB_APP_AUX_BLOCK = 0;
     }
     s_aux = 0;
-    for (extra = AUX_SLOTS; extra >= 0; extra--) {
-        s_aux = hb_os_alloc(PBL_NANO_HEAP_SIZE + (uint32_t)extra * BANK_SIZE);
+    for (plan = 0; plan < (int)(sizeof s_plans / sizeof s_plans[0]); plan++) {
+        uint32_t samsa = pbl_nano_has_samsa() ? s_plans[plan].samsa_kib * 1024u : 0u;
+        if (!pbl_nano_has_samsa() && s_plans[plan].samsa_kib)
+            continue;
+        s_aux = hb_os_alloc(PBL_NANO_HEAP_SIZE + 2u * samsa
+                            + (uint32_t)s_plans[plan].slots * BANK_SIZE);
         if (s_aux)
             break;
     }
     if (!s_aux)
         return 0;
     HB_APP_AUX_BLOCK = s_aux;
-    prv_slots_init((uint8_t *)s_aux + PBL_NANO_HEAP_SIZE, extra);
+    {
+        uint32_t samsa = pbl_nano_has_samsa() ? s_plans[plan].samsa_kib * 1024u : 0u;
+        uint8_t *at = (uint8_t *)s_aux + PBL_NANO_HEAP_SIZE;
+        s_samsa_kib = samsa / 1024u;
+        pbl_nano_samsa_buffers(samsa ? at : 0, samsa, samsa ? at + samsa : 0, samsa);
+        prv_slots_init(at + 2u * samsa, s_plans[plan].slots);
+    }
     /* The kernel heap initialises this block itself. */
     pbl_nano_set_ops(&s_ops);
+    prv_clock_load();
     pbl_nano_memory_init(s_aux, PBL_NANO_HEAP_SIZE);
     if (!pbl_nano_kernel_start()) {
         prv_flush_all();
@@ -312,6 +492,14 @@ int pebbleos_host_start(void)
     }
     prv_flush_all();
     s_started = 1;
+    s_log_len = 0;
+    s_log_dirty = 0;
+    s_pbw_busy = 0;
+    s_pbw_buf = 0;
+    if (s_samsa_kib)
+        prv_scan_pbws();
+    else
+        s_pbw_count = s_pbw_next = 0;
     return 1;
 }
 
@@ -326,11 +514,121 @@ void pebbleos_host_button(int pebble_key, int down)
         pbl_nano_button(pebble_key, down);
 }
 
+/* The iPod's battery, accelerometer and player, handed to the kernel each
+ * frame (battery and player every 16th frame). Music app commands run on
+ * the iPod's player here, on the NanoApps thread, not on a kernel fiber. */
+static uint32_t s_sensor_frame;
+static int s_media_state = -1;
+
+static void prv_sensors_in(void)
+{
+    struct pbl_nano_sensor_frame f;
+    memset(&f, 0, sizeof(f));
+    f.now_ms = hb_time_uptime_ms();
+    if ((s_sensor_frame++ & 15u) == 0) {
+        uint32_t level = hb_battery_level_0_to_15();
+        if (level <= 15u) {
+            f.has_battery = true;
+            f.battery_pct = (int)((level * 100u + 7u) / 15u);
+            f.charging = hb_battery_is_charging();
+        }
+        s_media_state = hb_media_state();
+    }
+    f.media_state = s_media_state;
+    int32_t a[3];
+    hb_accel_read_milli_g(a);
+    /* iPod: +Z out of the screen reads +1 g lying screen up. Pebble reads
+     * -1 g there, so every axis flips sign. */
+    for (int i = 0; i < 3; i++) {
+        int32_t v = -a[i];
+        if (v > 4000) v = 4000;
+        if (v < -4000) v = -4000;
+        f.accel[i] = (int16_t)v;
+    }
+    f.has_accel = true;
+    pbl_nano_sensors(&f);
+}
+
+/* The watch clock's offset from the iPod's, as decimal seconds. */
+static int64_t s_saved_offset;
+
+static void prv_clock_load(void)
+{
+    char buf[24];
+    uint32_t n, i = 0;
+    int64_t v = 0;
+    int neg = 0;
+    s_saved_offset = 0;
+    if (!hb_fs_exists(CLOCK_FILE))
+        return;
+    n = hb_fs_read(CLOCK_FILE, buf, sizeof buf - 1);
+    if (n == 0 || n >= sizeof buf)
+        return;
+    buf[n] = 0;
+    if (buf[0] == '-') { neg = 1; i = 1; }
+    for (; i < n && buf[i] >= '0' && buf[i] <= '9'; i++)
+        v = v * 10 + (buf[i] - '0');
+    /* More than 100 years either way is junk. */
+    if (v > 3155760000LL)
+        return;
+    s_saved_offset = neg ? -v : v;
+    pbl_nano_rtc_set_offset(s_saved_offset);
+}
+
+static void prv_clock_save(void)
+{
+    char buf[24];
+    int64_t v = pbl_nano_rtc_offset();
+    int i = 0, j;
+    char tmp[22];
+    uint64_t u;
+    if (v == s_saved_offset)
+        return;
+    s_saved_offset = v;
+    if (v == 0) {
+        if (hb_fs_exists(CLOCK_FILE))
+            hb_fs_remove(CLOCK_FILE);
+        return;
+    }
+    u = v < 0 ? (uint64_t)(-v) : (uint64_t)v;
+    if (v < 0) buf[i++] = '-';
+    j = 0;
+    do { tmp[j++] = (char)('0' + (int)(u % 10u)); u /= 10u; } while (u && j < 21);
+    while (j) buf[i++] = tmp[--j];
+    buf[i++] = '\n';
+    hb_fs_write(CLOCK_FILE, buf, (uint32_t)i);
+}
+
+/* MusicCommand values (pbl/services/music.h). */
+enum { MC_PLAY, MC_PAUSE, MC_TOGGLE, MC_NEXT, MC_PREV };
+
+static void prv_media_out(void)
+{
+    int c = pbl_nano_media_take_command();
+    if (c < 0)
+        return;
+    switch (c) {
+    case MC_PLAY: hb_media_set_paused(false); break;
+    case MC_PAUSE: hb_media_set_paused(true); break;
+    case MC_TOGGLE: hb_media_toggle(); break;
+    case MC_NEXT: hb_media_next(); break;
+    case MC_PREV: hb_media_prev(); break;
+    default: return;
+    }
+    s_media_state = hb_media_state();
+    s_sensor_frame = 1; /* next battery and player read in 15 frames */
+}
+
 void pebbleos_host_tick(void)
 {
     if (!s_started)
         return;
+    prv_sensors_in();
     pbl_nano_timer_poll();
     pbl_nano_kernel_run();
+    prv_media_out();
+    if ((s_sensor_frame & 63u) == 5u)
+        prv_clock_save();
+    prv_pbw_step();
     prv_flush_all();
 }

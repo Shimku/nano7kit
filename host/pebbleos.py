@@ -31,7 +31,7 @@ SDK_ENV = Path.home() / "pebbleos-sdk-0.1.17" / "env.sh"
 PBL_PACKAGES = (
     "pillow", "freetype-py", "pypng", "svg.path", "bitarray", "polib",
     "sh<2", "packaging", "PyYAML", "kconfiglib", "intelhex>=2.1,<3",
-    "pyelftools", "nanopb", "ninja", "cmake", "unicorn",
+    "pyelftools", "nanopb", "ninja", "cmake", "unicorn", "libclang",
 )
 
 
@@ -64,7 +64,9 @@ def overlay_fingerprint() -> str:
 
     app = root() / "nanoapps" / "apps" / "pebbleos"
     h = hashlib.sha256()
-    files = [app / "apply_overlay.py"] + sorted(p for p in (app / "overlay").rglob("*") if p.is_file())
+    files = [app / "apply_overlay.py"] + sorted(
+        p for d in ("overlay", "patches") for p in (app / d).rglob("*") if p.is_file()
+    )
     for f in files:
         h.update(f.relative_to(app).as_posix().encode() + b"\0")
         h.update(f.read_bytes())

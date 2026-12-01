@@ -9,7 +9,9 @@ on the nano 7G. Writes stay under /Apps/Data/PebbleOS/.
 Usage:
   emu.py APP.hbapp OUTDIR [script] [--os-blocks 2.0,1.0,0.9] [--fs-dir DIR] [--save-fs DIR]
   script lines: a frame count, `shot NAME`, `press KEY`, `release KEY`,
-  `click KEY` (KEY is back, up, select or down)
+  `click KEY` (KEY is back, up, select or down), `hw KEY` (home, play,
+  volup, voldown), `media playing|paused|stopped`, `battery LEVEL [charging]`
+  (LEVEL 0 to 15), `accel X Y Z` (milli-g, iPod axes), `relaunch`
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ KIT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(KIT))
 
 from pocketjs.emu import (  # noqa: E402
+    BATTERY,
     BASE,
     FB,
     H,
@@ -33,6 +36,9 @@ from pocketjs.emu import (  # noqa: E402
 )
 
 DATA_PREFIX = "/Apps/Data/PebbleOS/"
+# hb_media.c next and previous track (the dry run base only has play/pause).
+A_SMP_NEXT, A_MP_GET, A_MP_PREV = 0x08267524, 0x08414F40, 0x081F8C9C
+MP_OBJ = 0x08F0E100
 AUX_OFFSET = 24  # hb_shared.aux_block: magic, version, touch[4]
 
 
@@ -54,6 +60,26 @@ class PebbleEmu(Emu):
         self.dirs.add("/Apps/Data")
         self.dirs.add("/Apps/Data/PebbleOS")
         self.dirs.add("/Apps/Data/PebbleOS/flash")
+        from unicorn import UC_HOOK_CODE
+
+        for address in (A_SMP_NEXT, A_MP_GET, A_MP_PREV):
+            self.uc.mem_write(address, b"\x70\x47")  # bx lr
+            self.uc.hook_add(UC_HOOK_CODE, self.track_call, begin=address, end=address)
+
+    def track_call(self, uc, address, size, _):
+        from unicorn.arm_const import UC_ARM_REG_R0
+
+        if address == A_MP_GET:
+            uc.reg_write(UC_ARM_REG_R0, MP_OBJ)
+            return
+        name = "next" if address == A_SMP_NEXT else "prev"
+        self.media_calls.append(name)
+        self.media_state = 1
+        print(f"media: {name}", flush=True)
+
+    def battery(self, level: int, charging: bool) -> None:
+        self.uc.mem_write(BATTERY, struct.pack("<I", 6 if charging else 1))
+        self.uc.mem_write(BATTERY + 0x0C, struct.pack("<I", level))
 
     def writable(self, path):
         if not str(path).startswith(DATA_PREFIX):
@@ -153,6 +179,8 @@ def main(argv=None) -> int:
     ap.add_argument("--fs-dir", default=None, help="host tree copied to /Apps/Data/PebbleOS/")
     ap.add_argument("--save-fs", default=None, help="write /Apps/Data/PebbleOS/ back to this host folder")
     ap.add_argument("--heartbeat-us", type=int, default=20000)
+    ap.add_argument("--words", action="append", default=[],
+                    help="OFFSET:COUNT, print COUNT words at image offset OFFSET (hex) at the end")
     a = ap.parse_args(argv)
 
     out = Path(a.outdir)
@@ -190,6 +218,18 @@ def main(argv=None) -> int:
             kind = classify_frame(raw)
             print(f"{words[1]}: frame {frames} ({kind})")
             (out / f"{words[1]}.kind").write_text(kind + "\n")
+            continue
+        if words[0] == "media":
+            # The iPod's player: playing, paused, stopped or none.
+            emu.media_state = {"playing": 1, "paused": 2, "stopped": 0}[words[1]]
+            continue
+        if words[0] == "battery":
+            emu.battery(int(words[1]), len(words) > 2 and words[2] == "charging")
+            continue
+        if words[0] == "accel":
+            # milli-g in the iPod's axes (hb_sdk.h), stored as 1/65536 g.
+            x, y, z = (int(v) * 65536 // 1000 for v in words[1:4])
+            emu.accel(x, y, z)
             continue
         if words[0] == "relaunch":
             # The app is opened again without the launcher freeing its
@@ -244,6 +284,12 @@ def main(argv=None) -> int:
             f"{len(emu.data)} paths under {DATA_PREFIX}"
         )
     print(f"OS heap: blocks held {len(emu.heap.blocks)} ({sum(emu.heap.blocks.values()):,} bytes)")
+    for spec in a.words:
+        off, count = spec.split(":")
+        vals = struct.unpack(f"<{int(count)}I", bytes(emu.uc.mem_read(BASE + int(off, 16), 4 * int(count))))
+        print(f"words at {off}: {' '.join(str(v) for v in vals)}")
+    if emu.media_calls:
+        print(f"media calls: {' '.join(emu.media_calls)}")
     aux = struct.unpack("<I", bytes(emu.uc.mem_read(SHARED + AUX_OFFSET, 4)))[0]
     print(f"aux block: {'set' if aux else 'none'}")
     return 0

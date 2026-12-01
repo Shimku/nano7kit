@@ -40,5 +40,35 @@ enum {
   PBL_NANO_KEY_DOWN = 3
 };
 
+/* Third-party apps (Samsa). The app's scratch and arena must be set
+ * before pbl_nano_kernel_start(); without them apps do not run. */
+void pbl_nano_samsa_buffers(void *scratch, size_t scratch_size, void *arena, size_t arena_size);
+/* Offer a .pbw held by the host; 1 taken, 0 busy or no Samsa. The buffer
+ * stays the host's until pbl_nano_pbw_poll() reports the install done. */
+int pbl_nano_pbw_offer(const void *pbw, size_t len);
+/* 1 once the install offered last is done: result 0 failed, 1 installed,
+ * 2 already there; the app's name and its PROCESS_INFO flags. */
+int pbl_nano_pbw_poll(int *result, char *name, size_t name_size, uint32_t *flags);
+/* 1 when this build runs third-party apps. */
+int pbl_nano_has_samsa(void);
+
+/* The iPod's sensors and player, read by the host once per frame. */
+struct pbl_nano_sensor_frame {
+  uint32_t now_ms;
+  bool has_battery;
+  bool charging;
+  int battery_pct;
+  bool has_accel;
+  int16_t accel[3]; /* milli-g, Pebble axes */
+  int media_state;  /* 0 playing, 1 paused, 2 stopped, -1 no player */
+};
+void pbl_nano_sensors(const struct pbl_nano_sensor_frame *frame);
+/* Seconds the watch's clock is set away from the iPod's (Set Time). */
+int64_t pbl_nano_rtc_offset(void);
+void pbl_nano_rtc_set_offset(int64_t offset_s);
+
+/* A MusicCommand the Music app sent, or -1. */
+int pbl_nano_media_take_command(void);
+
 #define PBL_NANO_FLASH_SIZE 0x400000u
 #define PBL_NANO_HEAP_SIZE  (384u * 1024u)
