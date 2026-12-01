@@ -32,6 +32,9 @@ PBL_PACKAGES = (
     "pillow", "freetype-py", "pypng", "svg.path", "bitarray", "polib",
     "sh<2", "packaging", "PyYAML", "kconfiglib", "intelhex>=2.1,<3",
     "pyelftools", "nanopb", "ninja", "cmake", "unicorn", "libclang",
+    # from PebbleOS requirements.txt: resources.cmake imports libpebble2, and
+    # grpcio-tools gives nanopb a protoc where the system has none (Homebrew)
+    "libpebble2>=0.0.16", "grpcio-tools",
 )
 
 
@@ -281,6 +284,10 @@ def configure_kernel() -> Path:
     for tool in ("pbl", "ninja", "cmake", "arm-none-eabi-gcc"):
         if not shutil.which(tool, path=env["PATH"]):
             raise Refused(f"PebbleOS kernel build needs {tool} (./start pebbleos deps, ./start deps)")
+    # PebbleOS turns its SVG icons into images with librsvg (its requirements-brew.txt)
+    if not shutil.which("rsvg-convert", path=env["PATH"]):
+        raise Refused("PebbleOS kernel build needs rsvg-convert: brew install librsvg "
+                      "(on Linux: apt install librsvg2-bin)")
     bdir = kernel_build_dir()
     _run(["pbl", "configure", "-b", str(bdir), "--board", BOARD, "--variant", "normal"], cwd=dest)
     return bdir

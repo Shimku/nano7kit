@@ -31,3 +31,12 @@ else
 endif
 
 include ../../sdk/hb_app.mk
+
+# hb_app.mk reads $(LDLIBS) and $(RELOC_LDFLAGS) when the link runs, so the
+# kernel library is added here, after the include (the SDK's way to link an
+# outside library); variables set before the include are not used by it.
+LDLIBS        += $(EXTRA_LDLIBS)
+RELOC_LDFLAGS += $(EXTRA_LDFLAGS)
+$(BUILD)/$(APP_NAME).reloc.elf: $(EXTRA_LINK_DEPS)
+RELOC_LDFLAGS += -Wl,-T,$(RELOC_LDSCRIPT)
+$(BUILD)/$(APP_NAME).reloc.elf: $(RELOC_LDSCRIPT)
