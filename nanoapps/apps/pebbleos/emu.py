@@ -59,28 +59,28 @@ class PebbleEmu(Emu):
         if not str(path).startswith(DATA_PREFIX):
             raise RuntimeError(f"the app wrote outside {DATA_PREFIX}: {path}")
 
-    # Volume buttons are active-low on GPIO port 5. Home and Play/Pause
-    # use the OS key-state cache (same addresses as hb_button.c).
+    # The Pebble keys are touch areas (pebbleos.c key_at): BACK top left,
+    # UP top right, SELECT the watch, DOWN below it.
+    _TOUCH = {"back": (48, 48), "up": (168, 48), "select": (120, 216), "down": (120, 370)}
+
+    def button(self, name: str, down: bool) -> None:
+        x, y = self._TOUCH[name]
+        self.touch(x, y, down)
+
+    # The iPod's own buttons, which the app must ignore. Volume buttons are
+    # active-low on GPIO port 5; Home and Play/Pause use the OS key-state
+    # cache (same addresses as hb_button.c).
     _SKEYS = 0x089A54A0
     _KEYDATA = 24
     _GPIO_PDAT5 = 0x3CF00000 + 5 * 0x20 + 4
-    _KEYS = {
-        "back": ("skey", 1),
-        "up": ("gpio", 0),
-        "select": ("skey", 6),
-        "down": ("gpio", 1),
-    }
+    _HW = {"home": ("skey", 1), "play": ("skey", 6), "volup": ("gpio", 0), "voldown": ("gpio", 1)}
 
-    def button(self, name: str, down: bool) -> None:
-        kind, code = self._KEYS[name]
+    def hw_button(self, name: str, down: bool) -> None:
+        kind, code = self._HW[name]
         if kind == "gpio":
-            import struct as _st
-            cur = _st.unpack("<I", bytes(self.uc.mem_read(self._GPIO_PDAT5, 4)))[0]
-            if down:
-                cur &= ~(1 << code)
-            else:
-                cur |= 1 << code
-            self.uc.mem_write(self._GPIO_PDAT5, _st.pack("<I", cur))
+            cur = struct.unpack("<I", bytes(self.uc.mem_read(self._GPIO_PDAT5, 4)))[0]
+            cur = cur & ~(1 << code) if down else cur | (1 << code)
+            self.uc.mem_write(self._GPIO_PDAT5, struct.pack("<I", cur))
         else:
             self.uc.mem_write(self._SKEYS + code * self._KEYDATA, bytes((1 if down else 0,)))
 
@@ -201,6 +201,16 @@ def main(argv=None) -> int:
             continue
         if words[0] == "release":
             emu.button(words[1], False)
+            continue
+        if words[0] == "hw":
+            emu.hw_button(words[1], True)
+            for _ in range(6):
+                emu.call(frame_fn, [])
+                frames += 1
+            emu.hw_button(words[1], False)
+            for _ in range(8):
+                emu.call(frame_fn, [])
+                frames += 1
             continue
         if words[0] == "click":
             emu.button(words[1], True)

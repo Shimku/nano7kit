@@ -4,16 +4,11 @@ This is a NanoApps host for the real PebbleOS (Apache-2.0, Core Devices),
 not a recreation of the UI. PebbleOS is fetched at build time and is not
 vendored in this folder.
 
-The 240x432 screen centres a 200x228 Pebble (Emery) panel. Buttons:
-
-| Pebble | nano 7G |
-| --- | --- |
-| Back | Home (the round button under the screen) |
-| Select | Play/Pause |
-| Up | Volume Up |
-| Down | Volume Down |
-
-Sleep/Wake is not used, so it can still sleep the iPod.
+The 240x432 screen centres a 200x228 Pebble (Emery) panel. The Pebble
+buttons are labelled touch areas: BACK top left, UP top right, a tap on the
+watch for Select, DOWN under the watch. The iPod's own buttons are not used:
+the iPod software acts on them whatever the app does (see
+`docs/PEBBLEOS.md`). Home leaves the app.
 
 The app must fit and run under both memory levels the launcher sees: about
 3.9 MB free with a 2 MB largest block, and about 6 MB / 4 MB. If the
@@ -22,7 +17,7 @@ does not start the kernel.
 
 Files here:
 
-- `pebbleos.c`: the NanoApps side (screen, buttons, memory check, the plain
+- `pebbleos.c`: the NanoApps side (screen, touch areas, memory check, the plain
   error screens, putting .data back on a relaunch)
 - `host_hal.c`: time, the file-backed flash under `/Apps/Data/PebbleOS`, and
   starting the kernel

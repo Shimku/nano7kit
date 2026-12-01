@@ -20,16 +20,16 @@ class TestPebbleosShim(unittest.TestCase):
         # Do not start the kernel when the floor is missed.
         self.assertIn("s_low_mem", src)
 
-    def test_button_map(self):
+    def test_touch_keys_and_no_ipod_buttons(self):
+        # The iPod software acts on its own buttons whatever the app does
+        # (hb_button.c only reads them), so the Pebble keys are labelled
+        # touch areas and the app reads no hardware button.
         src = (APP / "pebbleos.c").read_text()
-        self.assertIn("HB_BTN_HOME", src)
-        self.assertIn("HB_BTN_PLAY_PAUSE", src)
-        self.assertIn("HB_BTN_VOL_UP", src)
-        self.assertIn("HB_BTN_VOL_DOWN", src)
-        self.assertIn("PBL_KEY_BACK", src)
-        self.assertIn("PBL_KEY_SELECT", src)
-        # Sleep/Wake is not used as Select.
-        self.assertNotIn("HB_BTN_POWER", src)
+        for label in ('"BACK"', '"UP"', '"DOWN"', "TAP THE WATCH TO SELECT", "HOME BUTTON LEAVES"):
+            self.assertIn(label, src)
+        for key in ("PBL_KEY_BACK", "PBL_KEY_UP", "PBL_KEY_SELECT", "PBL_KEY_DOWN"):
+            self.assertIn(key, src)
+        self.assertNotIn("hb_button_pressed", src)
 
     def test_panel_is_pebble_size_centred_on_nano(self):
         header = (APP / "pebbleos_host.h").read_text()
@@ -237,8 +237,11 @@ class TestPebbleosBoot(unittest.TestCase):
             # The launcher opens with an animation and takes no keys until it
             # has finished, so wait 100 frames (2 s of emulated time).
             "roomy": _run(td, "roomy", face + "click select\n100\nshot launcher\n"
-                          "click back\n60\nshot back\n",
+                          "click back\n60\nshot back\n100\nclick down\n100\nshot timeline\n",
                           ROOMY, fs_roomy),
+            # The iPod's own buttons do nothing in PebbleOS.
+            "hwkeys": _run(td, "hwkeys", face + "hw play\nhw volup\nhw voldown\nhw home\n100\n"
+                           "shot after\n", TIGHT, _copy_data(td / "fs-hw")),
             "noflash": _run(td, "noflash", "4\nshot face\n", TIGHT, None),
             "short": _run(td, "short", "4\nshot face\n", TIGHT, fs_short),
             "badres": _run(td, "badres", face, TIGHT, fs_badres),
@@ -283,10 +286,20 @@ class TestPebbleosBoot(unittest.TestCase):
         self.assertEqual(self.out["roomy.rc"], 0, self.out["roomy"])
         self.assertEqual(self.kind("roomy", "face"), "watchface", self.out["roomy"])
 
+    def test_ipod_buttons_are_ignored(self):
+        self.assertEqual(self.kind("hwkeys", "after"), "watchface", self.out["hwkeys"])
+
     def test_buttons_open_launcher_and_go_back(self):
-        # Play/Pause (Select) opens the launcher, Home (Back) closes it.
+        # Tapping the watch (Select) opens the launcher, BACK closes it.
         self.assertEqual(self.kind("roomy", "launcher"), "launcher", self.out["roomy"])
         self.assertEqual(self.kind("roomy", "back"), "watchface", self.out["roomy"])
+
+    def test_down_area_opens_timeline(self):
+        # DOWN below the watch opens the timeline ("no events"), as Down
+        # does on a Pebble.
+        self.kind("roomy", "timeline")
+        self.assertNotEqual((self.td / "roomy" / "timeline.png").read_bytes(),
+                            (self.td / "roomy" / "back.png").read_bytes())
 
     def test_relaunch_does_not_leak(self):
         # Opening the app again frees the old aux block before taking a new one.

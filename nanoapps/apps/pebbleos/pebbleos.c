@@ -4,13 +4,15 @@
 /*
  * PebbleOS hosted as one NanoApps app on the iPod nano 7G.
  *
- * The 240x432 screen centres a 200x228 Pebble (Emery) panel. Hardware
- * buttons map to the Pebble keys:
- *   Home        -> Back
- *   Play/Pause  -> Select
- *   Volume Up   -> Up
- *   Volume Down -> Down
- * Sleep/Wake is left alone so it can still sleep the iPod.
+ * The 240x432 screen centres a 200x228 Pebble (Emery) panel. The four
+ * Pebble keys are touch areas around it, each labelled on screen:
+ *   top left  BACK      top right  UP
+ *   the watch SELECT    bottom     DOWN
+ * The iPod's own buttons are not used. The iPod software handles them
+ * whatever an app does (volume overlay, Play/Pause to Music, Home to the
+ * Home screen): the SDK only reads their state (hb_button.c), and nothing
+ * in the SDK or the Launcher stops the iPod from acting on them. Home
+ * leaves the app, as in the other NanoApps apps.
  *
  * Must run under both memory levels (about 3.9 MB free / 2 MB largest
  * block, and about 6 MB / 4 MB). If the largest block is too small for
@@ -45,7 +47,7 @@ static int s_low_mem;
 static int s_no_res;
 static int s_stopped;
 static int s_host_on;
-static int s_prev_btn[4];
+static int s_touch_key = -1;   /* Pebble key held by the finger, or -1 */
 static int s_dirty = 1;
 
 static int panel_x(void) { return (s_w - PBL_PANEL_W) / 2; }
@@ -156,6 +158,8 @@ static void draw_stopped(void)
                  "THEN OPEN IT AGAIN");
 }
 
+static void draw_keys(void);
+
 static void blit_host_fb(void)
 {
     const uint16_t *src = pebbleos_host_fb();
@@ -186,28 +190,63 @@ static void draw_status(void)
         text(x0 + 12, y0 + 56, "HOST READY", 1, 0xd0d4d8);
         text(x0 + 12, y0 + 80, "KERNEL NOT", 1, 0x8a93a8);
         text(x0 + 12, y0 + 96, "LINKED YET", 1, 0x8a93a8);
-        text(x0 + 12, y0 + 128, "HOME  BACK", 1, 0x8a93a8);
-        text(x0 + 12, y0 + 144, "PLAY  SELECT", 1, 0x8a93a8);
-        text(x0 + 12, y0 + 160, "VOL   UP/DOWN", 1, 0x8a93a8);
     }
+    draw_keys();
 }
 
-static void poll_buttons(void)
+/* Touch areas: the bands above and below the watch hold the keys, the
+ * watch itself is Select. */
+#define BAND_TOP_H   96            /* 0..95: BACK (left) and UP (right) */
+#define BAND_BOT_Y   336           /* 336..405: DOWN */
+#define BAND_BOT_H   70
+#define BACK_W       96
+
+static void key_box(int x, int y, int w, int h, const char *label, int scale, int lit)
 {
-    /* Map: Home=Back, Play/Pause=Select, Vol Up=Up, Vol Down=Down. */
-    const hb_button_t map[4] = {
-        HB_BTN_HOME, HB_BTN_VOL_UP, HB_BTN_PLAY_PAUSE, HB_BTN_VOL_DOWN
-    };
-    const int keys[4] = { PBL_KEY_BACK, PBL_KEY_UP, PBL_KEY_SELECT, PBL_KEY_DOWN };
-    int i, down;
-    for (i = 0; i < 4; i++) {
-        down = hb_button_pressed(map[i]) ? 1 : 0;
-        if (down != s_prev_btn[i]) {
-            if (s_host_on)
-                pebbleos_host_button(keys[i], down);
-            s_prev_btn[i] = down;
-            s_dirty = 1;
-        }
+    int n = 0, tx, ty;
+    const char *c;
+    for (c = label; *c; c++) n++;
+    fill_rect(x + 3, y + 3, w - 6, h - 6, lit ? 0x5a5f66 : 0x26292d);
+    tx = x + (w - n * 8 * scale) / 2;
+    ty = y + (h - 8 * scale) / 2;
+    text(tx, ty, label, scale, lit ? 0xffffff : 0xd0d4d8);
+}
+
+static void draw_keys(void)
+{
+    fill_rect(0, 0, s_w, BAND_TOP_H, 0x0a0a0a);
+    fill_rect(0, BAND_BOT_Y, s_w, s_h - BAND_BOT_Y, 0x0a0a0a);
+    key_box(0, 0, BACK_W, BAND_TOP_H, "BACK", 2, s_touch_key == PBL_KEY_BACK);
+    key_box(BACK_W, 0, s_w - BACK_W, BAND_TOP_H, "UP", 3, s_touch_key == PBL_KEY_UP);
+    key_box(0, BAND_BOT_Y, s_w, BAND_BOT_H, "DOWN", 3, s_touch_key == PBL_KEY_DOWN);
+    text(8, BAND_BOT_Y + BAND_BOT_H + 4, "TAP THE WATCH TO SELECT", 1, 0x8a93a8);
+    text(8, BAND_BOT_Y + BAND_BOT_H + 16, "HOME BUTTON LEAVES PEBBLEOS", 1, 0x8a93a8);
+}
+
+static int key_at(int x, int y)
+{
+    if (y < BAND_TOP_H)
+        return x < BACK_W ? PBL_KEY_BACK : PBL_KEY_UP;
+    if (y >= BAND_BOT_Y)
+        return y < BAND_BOT_Y + BAND_BOT_H ? PBL_KEY_DOWN : -1;
+    return PBL_KEY_SELECT;
+}
+
+/* A finger landing on an area presses that key; lifting it releases the
+ * same key, wherever the finger is by then (so a held Select stays held). */
+static void poll_touch(const hb_spoint_t *t)
+{
+    if (!t) return;
+    if (t->down && s_touch_key < 0) {
+        int k = key_at(t->x, t->y);
+        if (k < 0) return;
+        s_touch_key = k;
+        if (s_host_on) pebbleos_host_button(k, 1);
+        s_dirty = 1;
+    } else if (!t->down && s_touch_key >= 0) {
+        if (s_host_on) pebbleos_host_button(s_touch_key, 0);
+        s_touch_key = -1;
+        s_dirty = 1;
     }
 }
 
@@ -266,11 +305,14 @@ void hb_raw_init(int w, int h)
 
 void hb_raw_frame(const hb_spoint_t *t)
 {
-    (void)t;
     if (s_low_mem || s_no_res || s_stopped)
         return;
-    poll_buttons();
+    poll_touch(t);
     if (s_host_on) {
+        if (s_dirty) {
+            draw_keys();
+            s_dirty = 0;
+        }
         pebbleos_host_tick();
         if (pebbleos_host_stopped()) {
             s_stopped = 1;

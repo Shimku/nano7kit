@@ -7,33 +7,46 @@ the watchfaces are the real PebbleOS code, fetched at a pinned commit
 nano 7G board files and the small patches nano7kit applies to that tree are in
 `nanoapps/apps/pebbleos/overlay` and `apply_overlay.py`.
 
-Status: it boots to the TicToc watchface, opens the launcher and goes back in
-an emulator that loads the real `.hbapp` the way the launcher does. It has
-not run on an iPod yet.
+Status: on an iPod nano 7G it boots to the TicToc watchface (first hardware
+run, 1 Dec 2026). In an emulator that loads the real `.hbapp` the way the
+launcher does, it also opens the launcher, goes back and opens the timeline.
 
 ## Screens and buttons
 
 The nano is 240x432. PebbleOS draws the Emery (Pebble Time 2) screen, 200x228,
 at 1x in the middle with a dark bezel around it. 2x would not fit.
 
+The Pebble buttons are touch areas around the watch, each labelled on
+screen:
+
 | Pebble | nano 7G |
 | --- | --- |
-| Back | Home |
-| Select | Play/Pause |
-| Up | Volume Up |
-| Down | Volume Down |
+| Back | BACK, top left |
+| Up | UP, top right |
+| Select | tap the watch |
+| Down | DOWN, under the watch |
 
-Sleep/Wake is left to the iPod. From the watchface, Play/Pause opens the
-launcher and Home goes back. Home also leaves the app in NanoApps, so on the
-watchface it is the way out. Whether a short press of Home reaches PebbleOS
-as Back before the iPod takes it has to be checked on the device.
+A finger on an area presses that Pebble button and lifting it lets go, so a
+long press on the watch is a long Select.
+
+The iPod's own buttons are not used. The first hardware run mapped them
+(Play/Pause to Select, volume to Up and Down, Home to Back), and the iPod
+software acted on every press as well: the volume overlay, Play/Pause
+sometimes opening Music, Home leaving the app. The SDK only reads button
+state (`nanoapps/sdk/hb_button.c`: the OS key-state cache and the volume
+GPIOs) and has no way to take a press away from the iPod software. Neither
+does the Launcher: it filters only its own timer and Home refresh messages
+(`hb_rec_gc_msg_hook`, `hb_home_message_hook` in
+`nanoapps/system/silver_resident_na/silver_resident.c`). The other apps
+use touch for the same reason (`nanoapps/sdk/hb_ui.c`: touch for the app,
+buttons only to leave). Home leaves PebbleOS like any NanoApps app.
 
 Stills from the emulator, all 240x432, are in
 `nanoapps/apps/pebbleos/screenshots/`:
 
 - `splash-240x432.png`: the PebbleOS boot screen
 - `watchface-tictoc-240x432.png`: TicToc, the default face
-- `launcher-240x432.png`: the launcher after Play/Pause
+- `launcher-240x432.png`: the launcher after a tap on the watch
 - `low-memory-240x432.png`: the NOT ENOUGH MEMORY screen
 - `no-resources-240x432.png`: shown when `/Apps/Data/PebbleOS` is missing
 - `stopped-240x432.png`: shown when the kernel asks to reset
@@ -105,7 +118,8 @@ It checks:
 - the image is HRL1, under 1.6 MB of span, and has the kernel linked in
 - no unwinder tables or unwinder symbols, no NEON, no d16 to d31
 - boot to the watchface at 3.9 MB / 2 MB and at 6 MB / 4 MB
-- Play/Pause opens the launcher and Home goes back
+- a tap on the watch opens the launcher, BACK goes back, DOWN opens the
+  timeline, and the iPod's own buttons change nothing
 - opening the app again in the same image boots again and does not leak
 - first boot with no save, second boot from the saved state, and a corrupt
   save
@@ -114,7 +128,7 @@ It checks:
 - the NOT ENOUGH MEMORY screen when the largest block is 256 KB
 
 This is a host dry run. It says nothing about speed on the nano, the real
-file system's write speed, or how Home behaves.
+file system's write speed, or how the touch areas feel.
 
 ## Build and install
 
