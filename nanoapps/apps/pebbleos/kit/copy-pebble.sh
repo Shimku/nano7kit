@@ -1,16 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# PebbleOS v3 for the NanoApps base (kit pebble-v3): plain file copies onto
+# PebbleOS v3 for the NanoApps base (kit pebble-v3-2): plain file copies onto
 # the iPod's disk in Disk Mode, nothing else. No firmware, no install.
 #
-#   sh copy-pebble.sh           replace the PebbleOS app (v1/v2, put there by
-#                               ./start nabase add PebbleOS) with v3 and its
-#                               resource files
+#   sh copy-pebble.sh           replace the PebbleOS app on the iPod with v3
+#                               and its resource files
 #   sh copy-pebble.sh --check   only look: what is on the iPod now
 #   sh copy-pebble.sh --undo    put back exactly what was there before
 #
-# PebbleOS must already be on the iPod's Home (the launcher's app list is
-# not changed: v3 keeps the app's name, icon and place). Run it from your
+# PebbleOS must already be on the iPod's Home, either way it can be there:
+# as the folder Apps/PebbleOS.nanoapp (app.hbapp, icon.bin, manifest.napp;
+# how it was on the iPod tested on 3 Dec) or in the launcher's pack
+# (Apps/Executables/PebbleOS.hbapp and Apps/Icons/PebbleOS.bin, from
+# ./start nabase add PebbleOS). The kit carries v3 for both and replaces
+# what is there (both, if both are); the launcher's app list is not
+# changed. The resource files (Apps/Data/PebbleOS) are replaced either way.
+# Run it from your
 # nano7kit folder (cd ~/nano7/nano7kit-nabase) right after
 # ./start nabase backup. Before it changes anything it checks:
 # - a nano7kit backup finished in the last 2 hours, and the iPod is mounted
@@ -18,15 +23,15 @@
 # - every file to copy matches its check number (SHA256SUMS.txt here);
 # - there is room on the iPod.
 # Every file it replaces is first saved to
-# ~/nano7-tests/ipod-originals/pebble-v3/<time>/ and checked; every file it
+# ~/nano7-tests/ipod-originals/pebble-v3-2/<time>/ and checked; every file it
 # copies is read back and checked.
 #
 # Settings for tests only: IPOD_VOLUME, IPOD_ORIGINALS, NABASE_BACKUPS,
 # IPOD_TEST_DIR=1 (accept a plain folder as the iPod), IPOD_FREE_KB.
 set -u
 
-NAME=pebble-v3
-TAG=PEBBLEV3
+NAME=pebble-v3-2
+TAG=PEBBLEV32
 KIT=$(cd "$(dirname "$0")" && pwd)
 SUMS="$KIT/SHA256SUMS.txt"
 ORIG=${IPOD_ORIGINALS:-$HOME/nano7-tests/ipod-originals}
@@ -103,16 +108,33 @@ fi
 echo "iPod:    $VOL"
 [ -n "$LAST" ] && echo "Backup:  $(dirname "$LAST")"
 
+# ---- where PebbleOS is on this iPod ---------------------------------------
+FOLDER=Apps/PebbleOS.nanoapp
+HAS_FOLDER=; [ -f "$VOL/$FOLDER/manifest.napp" ] && HAS_FOLDER=1
+HAS_PACK=; [ -f "$VOL/Apps/Executables/PebbleOS.hbapp" ] && HAS_PACK=1
+# the kit's files this iPod gets: the resource files always, the app where
+# it is now
+used() { # REL: 0 if this iPod gets it
+	case "$1" in
+	"$FOLDER"/*) [ -n "$HAS_FOLDER" ] ;;
+	Apps/Executables/* | Apps/Icons/*) [ -n "$HAS_PACK" ] ;;
+	*) true ;;
+	esac
+}
+SEL=$(echo "$LIST" | while read -r h p; do used "$p" && echo "$h $p"; done)
+
 # ---- check ----------------------------------------------------------------
 if [ "$MODE" = check ]; then
 	echo "$LIST" | while read -r h p; do
-		if [ ! -f "$VOL/$p" ]; then st="not on the iPod"
+		if ! used "$p"; then st="(not used: PebbleOS is not there)"
+		elif [ ! -f "$VOL/$p" ]; then st="not on the iPod"
 		elif [ "$(sha "$VOL/$p")" = "$h" ]; then st="same as this kit"
 		else st="different (not this kit's)"; fi
 		printf '  %-34s %s\n' "$p" "$st"
 	done
-	if [ -f "$VOL/Apps/Executables/PebbleOS.hbapp" ]; then echo "  PebbleOS is on the iPod's Home (this kit replaces it)"
-	else echo "  PebbleOS is not on the iPod: ./start nabase add PebbleOS first (this kit only replaces it)"; fi
+	[ -n "$HAS_FOLDER" ] && echo "  PebbleOS is on the iPod's Home as $FOLDER (this kit replaces its three files)"
+	[ -n "$HAS_PACK" ] && echo "  PebbleOS is in the launcher's pack (Apps/Executables): this kit replaces it"
+	[ -n "$HAS_FOLDER$HAS_PACK" ] || echo "  PebbleOS is not on the iPod (no $FOLDER, no Apps/Executables/PebbleOS.hbapp): this kit only replaces it"
 	[ -f "$RECORD" ] && echo "Last copy: $(sed -n 's/^made //p' "$RECORD") (sh copy-pebble.sh --undo puts back what was there)"
 	echo "${TAG}_CHECK_DONE (nothing was changed)"
 	exit 0
@@ -143,7 +165,7 @@ if [ "$MODE" = undo ]; then
 fi
 
 # ---- copy -----------------------------------------------------------------
-[ -f "$VOL/Apps/Executables/PebbleOS.hbapp" ] || die "PebbleOS is not on this iPod's Home. Add it first with ./start nabase add PebbleOS (this kit only replaces it with v3)."
+[ -n "$HAS_FOLDER$HAS_PACK" ] || die "PebbleOS is not on this iPod's Home (no $FOLDER, no Apps/Executables/PebbleOS.hbapp). This kit only replaces it with v3."
 echo "Checking this kit's files..."
 echo "$LIST" | while read -r h p; do
 	[ -f "$KIT/iPod/$p" ] || { echo "missing iPod/$p"; exit 1; }
@@ -151,7 +173,7 @@ echo "$LIST" | while read -r h p; do
 done || die "this kit's folder is incomplete or damaged (above); copy the kit to this Mac again"
 
 need=0
-for p in $(echo "$LIST" | awk '{ print $2 }'); do need=$((need + $(size "$KIT/iPod/$p"))); done
+for p in $(echo "$SEL" | awk '{ print $2 }'); do need=$((need + $(size "$KIT/iPod/$p"))); done
 need_kb=$((need / 1024 + SPARE_MB * 1024))
 free_kb=${IPOD_FREE_KB:-$(df -Pk "$VOL" | awk 'NR == 2 { print $4 }')}
 [ "$free_kb" -ge "$need_kb" ] || die "not enough room on the iPod: $free_kb KB free, $need_kb KB needed"
@@ -168,7 +190,7 @@ mkdir -p "$SAVE" || die "could not make $SAVE"
 } > "$RECORD.new" || die "could not write $RECORD"
 
 echo "Saving what is on the iPod now..."
-for p in $(echo "$LIST" | awk '{ print $2 }') $STALE; do
+for p in $(echo "$SEL" | awk '{ print $2 }') $STALE; do
 	if [ -f "$VOL/$p" ]; then
 		h=$(sha "$VOL/$p")
 		copy_checked "$VOL/$p" "$SAVE/$p" "$h" || die "could not save $p to $SAVE"
@@ -180,7 +202,7 @@ done
 mv -f "$RECORD.new" "$RECORD" || die "could not write $RECORD"
 
 echo "Copying..."
-echo "$LIST" | while read -r h p; do
+echo "$SEL" | while read -r h p; do
 	copy_checked "$KIT/iPod/$p" "$VOL/$p" "$h" || { echo "  $p: copy did not read back right"; exit 1; }
 	echo "  $p"
 done || die "a copy failed (above). sh copy-pebble.sh --undo puts back what was there"

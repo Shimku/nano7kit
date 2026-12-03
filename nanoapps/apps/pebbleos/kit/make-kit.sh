@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Put the pebble-v3 kit together from this tree's build (./start pebbleos
+# Put the pebble-v3-2 kit together from this tree's build (./start pebbleos
 # fetch, ./start sdk build pebbleos): the v3 app, its icon and its resource
 # flash banks in the iPod's layout under OUT/iPod, the copy step, README,
 # NOTICE and SHA256SUMS.txt. The resource banks hold fonts and images from
@@ -24,6 +24,24 @@ want=$(cd "$TREE" && python3 -c "import sys; sys.path.insert(0, '.'); from host.
 mkdir -p "$OUT/iPod/Apps/Executables" "$OUT/iPod/Apps/Icons" "$OUT/iPod/Apps/Data/PebbleOS"
 cp "$EXE" "$OUT/iPod/Apps/Executables/PebbleOS.hbapp"
 cp "$ICON" "$OUT/iPod/Apps/Icons/PebbleOS.bin"
+# the same app as a Home folder (Apps/PebbleOS.nanoapp), made the way
+# ./start package pebbleos makes it (pack_nanoapp_simple: generated icon,
+# manifest with the runtime ABI and the app's size and checksum), with the
+# pinned screen DB; its app.hbapp must be the catalog's build too
+ST=$(mktemp -d "${TMPDIR:-/tmp}/pebble-stage.XXXXXX")
+(cd "$TREE" && python3 -c "
+import sys; sys.path[:0] = ['.', 'nanoapps/tools']
+from pathlib import Path
+from host.deps import ensure_fontawesome
+ensure_fontawesome()
+import build_apps
+build_apps.use_prebuilt_screens(build_apps.SCREEN, 'pebble-v3-2 kit')
+from pack_nanoapp_simple import stage_one
+stage_one('pebbleos', Path(sys.argv[1]))
+" "$ST" >/dev/null) || { rm -rf "$ST"; echo "could not make the PebbleOS.nanoapp folder"; exit 1; }
+[ "$(sha256 "$ST/Apps/PebbleOS.nanoapp/app.hbapp" | cut -d' ' -f1)" = "$want" ] || { rm -rf "$ST"; echo "the folder's app.hbapp is not the catalog's build"; exit 1; }
+cp -R "$ST/Apps/PebbleOS.nanoapp" "$OUT/iPod/Apps/"
+rm -rf "$ST"
 cp -R "$DATA/flash" "$OUT/iPod/Apps/Data/PebbleOS/"
 cp "$HERE/copy-pebble.sh" "$OUT/"
 cp "$HERE/README.txt" "$OUT/README.txt"
