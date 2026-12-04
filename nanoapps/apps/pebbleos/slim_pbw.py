@@ -10,7 +10,11 @@ nano never uses. This keeps appinfo.json and the rectangular platform
 folder PebbleOS would take the app from (emery first, then the rect
 flexible builds, basalt, flint, diorite, aplite, the 2.x root).
 
-Usage: slim_pbw.py IN.pbw OUT.pbw
+With --stored the parts are stored, not compressed: the file then has the
+same bytes on every computer (deflate output can differ between zlib
+versions), so a kit can check it by its SHA-256 (get-pebble-apps.sh).
+
+Usage: slim_pbw.py [--stored] IN.pbw OUT.pbw
 """
 from __future__ import annotations
 
@@ -44,7 +48,7 @@ def keep(name: str, d: str) -> bool:
     return d != "" and name.startswith(d)
 
 
-def slim(src: str, dst: str) -> tuple[int, int]:
+def slim(src: str, dst: str, stored: bool = False) -> tuple[int, int]:
     with zipfile.ZipFile(src) as zin:
         names = [i.filename for i in zin.infolist()]
         d = chosen(names)
@@ -55,7 +59,7 @@ def slim(src: str, dst: str) -> tuple[int, int]:
             for info in infos:
                 data = zin.read(info)
                 zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
                 zi.external_attr = 0o644 << 16
                 zout.writestr(zi, data)
     import os
@@ -63,11 +67,13 @@ def slim(src: str, dst: str) -> tuple[int, int]:
 
 
 def main(argv: list[str]) -> int:
+    stored = "--stored" in argv
+    argv = [a for a in argv if a != "--stored"]
     if len(argv) != 3:
         print(__doc__.strip().splitlines()[-1])
         return 2
     try:
-        a, b = slim(argv[1], argv[2])
+        a, b = slim(argv[1], argv[2], stored)
     except (zipfile.BadZipFile, ValueError, OSError) as e:
         print(f"{argv[1]}: {e}")
         return 1

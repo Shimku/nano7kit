@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Put the pebble-v3-2 kit together from this tree's build (./start pebbleos
+# Put the pebble-v3-3 kit together from this tree's build (./start pebbleos
 # fetch, ./start sdk build pebbleos): the v3 app, its icon and its resource
 # flash banks in the iPod's layout under OUT/iPod, the copy step, README,
 # NOTICE and SHA256SUMS.txt. The resource banks hold fonts and images from
@@ -35,7 +35,7 @@ from pathlib import Path
 from host.deps import ensure_fontawesome
 ensure_fontawesome()
 import build_apps
-build_apps.use_prebuilt_screens(build_apps.SCREEN, 'pebble-v3-2 kit')
+build_apps.use_prebuilt_screens(build_apps.SCREEN, 'pebble-v3-3 kit')
 from pack_nanoapp_simple import stage_one
 stage_one('pebbleos', Path(sys.argv[1]))
 " "$ST" >/dev/null) || { rm -rf "$ST"; echo "could not make the PebbleOS.nanoapp folder"; exit 1; }
@@ -44,6 +44,11 @@ cp -R "$ST/Apps/PebbleOS.nanoapp" "$OUT/iPod/Apps/"
 rm -rf "$ST"
 cp -R "$DATA/flash" "$OUT/iPod/Apps/Data/PebbleOS/"
 cp "$HERE/copy-pebble.sh" "$OUT/"
+# watch faces and apps: the Mac step that fetches them (they are not in the kit)
+mkdir -p "$OUT/mac"
+cp "$HERE/get-pebble-apps.sh" "$HERE/pebble-apps.txt" "$HERE/../slim_pbw.py" "$OUT/mac/"
+sed -n 's/^\([A-Za-z0-9]*\) [^ ]* [0-9a-f]\{64\} \([0-9a-f]\{64\}\).*$/\2  iPod\/Apps\/Data\/PebbleOS\/apps\/\1.pbw/p' \
+	"$HERE/pebble-apps.txt" > "$OUT/apps-SHA256SUMS.txt"
 cp "$HERE/README.txt" "$OUT/README.txt"
 cp "$HERE/../NOTICE" "$OUT/NOTICE.txt"
 mkdir -p "$OUT/LICENSES"

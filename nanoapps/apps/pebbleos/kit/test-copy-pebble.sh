@@ -4,7 +4,8 @@
 # iPod): PebbleOS as a Home folder (Apps/PebbleOS.nanoapp), in the launcher's
 # pack (Apps/Executables), both, and neither; --check changes nothing; copy,
 # a second copy refused, --undo back to exactly what was there; the backup
-# gate; a damaged kit file. Runs the script with each shell it finds: sh,
+# gate; a damaged kit file; watch faces and apps (copied, undone, a
+# damaged one refused). Runs the script with each shell it finds: sh,
 # dash, bash --posix.
 #
 #   sh nanoapps/apps/pebbleos/kit/test-copy-pebble.sh KIT_DIR
@@ -12,7 +13,7 @@
 set -u
 [ $# = 1 ] || { sed -n '3,11p' "$0"; exit 2; }
 KIT=$(cd "$1" && pwd)
-[ -f "$KIT/copy-pebble.sh" ] && [ -f "$KIT/SHA256SUMS.txt" ] || { echo "not a pebble-v3-2 kit: $KIT"; exit 2; }
+[ -f "$KIT/copy-pebble.sh" ] && [ -f "$KIT/SHA256SUMS.txt" ] || { echo "not a pebble-v3-3 kit: $KIT"; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/pebble-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
@@ -67,7 +68,7 @@ for s in $shells; do
 		before=$(tree_sums "$I")
 
 		out=$(run "$sh_cmd" "$I" --check); r=$?
-		echo "$out" | grep -q PEBBLEV32_CHECK_DONE; ok $((r + $?)) "$s $layout: --check runs"
+		echo "$out" | grep -q PEBBLEV33_CHECK_DONE; ok $((r + $?)) "$s $layout: --check runs"
 		[ "$(tree_sums "$I")" = "$before" ]; ok $? "$s $layout: --check changes nothing"
 		case $layout in
 		folder) echo "$out" | grep -q 'as Apps/PebbleOS.nanoapp'; ok $? "$s folder: --check names the folder" ;;
@@ -75,7 +76,7 @@ for s in $shells; do
 		esac
 
 		out=$(run "$sh_cmd" "$I"); r=$?
-		echo "$out" | grep -q PEBBLEV32_COPY_OK; ok $((r + $?)) "$s $layout: copy ends with PEBBLEV32_COPY_OK"
+		echo "$out" | grep -q PEBBLEV33_COPY_OK; ok $((r + $?)) "$s $layout: copy ends with PEBBLEV33_COPY_OK"
 		[ "$(sha "$I/Apps/Data/PebbleOS/flash/00.bin")" = "$(kit_sha Apps/Data/PebbleOS/flash/00.bin)" ]
 		ok $? "$s $layout: the resource banks are the kit's"
 		if [ $layout != pack ]; then
@@ -97,12 +98,13 @@ for s in $shells; do
 		fi
 		[ "$(cat "$I/Apps/AllApps-B.pack")" = keep ]; ok $? "$s $layout: the launcher's pack left alone"
 		[ -z "$(find "$I" -name '._*' -o -name '*.part')" ]; ok $? "$s $layout: no ._ or .part files left"
+		[ ! -e "$I/Apps/Data/PebbleOS/apps" ]; ok $? "$s $layout: no apps folder when get-pebble-apps.sh was not run"
 
 		out=$(run "$sh_cmd" "$I"); r=$?
 		[ $r != 0 ] && echo "$out" | grep -q 'already copied'; ok $? "$s $layout: a second copy is refused"
 
 		out=$(run "$sh_cmd" "$I" --undo); r=$?
-		echo "$out" | grep -q PEBBLEV32_UNDO_OK; ok $((r + $?)) "$s $layout: --undo ends with PEBBLEV32_UNDO_OK"
+		echo "$out" | grep -q PEBBLEV33_UNDO_OK; ok $((r + $?)) "$s $layout: --undo ends with PEBBLEV33_UNDO_OK"
 		[ "$(tree_sums "$I")" = "$before" ]; ok $? "$s $layout: --undo puts back exactly what was there"
 	done
 
@@ -110,7 +112,7 @@ for s in $shells; do
 	I=$T/ipod-none; rm -rf "$T/orig"; fake_ipod "$I" none; fresh_backup "$I"; before=$(tree_sums "$I")
 	out=$(run "$sh_cmd" "$I"); r=$?
 	[ $r != 0 ] && echo "$out" | grep -q "STOPPED: PebbleOS is not on this iPod's Home"; ok $? "$s none: copy stops"
-	[ "$(tree_sums "$I")" = "$before" ] && { [ ! -d "$T/orig/pebble-v3-2" ] || [ -z "$(ls -A "$T/orig/pebble-v3-2" 2>/dev/null)" ]; }
+	[ "$(tree_sums "$I")" = "$before" ] && { [ ! -d "$T/orig/pebble-v3-3" ] || [ -z "$(ls -A "$T/orig/pebble-v3-3" 2>/dev/null)" ]; }
 	ok $? "$s none: nothing changed"
 
 	# no backup from the last 2 hours: stop
@@ -119,6 +121,32 @@ for s in $shells; do
 	out=$(run "$sh_cmd" "$I"); r=$?
 	[ $r != 0 ] && echo "$out" | grep -q 'no backup from the last 2 hours'; ok $? "$s: an old backup stops the copy"
 	[ "$(tree_sums "$I")" = "$before" ]; ok $? "$s: the old-backup stop changed nothing"
+
+	# watch faces and apps (as mac/get-pebble-apps.sh leaves them; stand-ins here,
+	# no network): copied with the rest, taken away again by --undo
+	K2=$T/kit-apps; rm -rf "$K2"; cp -R "$KIT" "$K2"; mkdir -p "$K2/iPod/Apps/Data/PebbleOS/apps"
+	echo face > "$K2/iPod/Apps/Data/PebbleOS/apps/Face.pbw"; echo game > "$K2/iPod/Apps/Data/PebbleOS/apps/Game.pbw"
+	{ echo "$(sha "$K2/iPod/Apps/Data/PebbleOS/apps/Face.pbw")  iPod/Apps/Data/PebbleOS/apps/Face.pbw"
+	  echo "$(sha "$K2/iPod/Apps/Data/PebbleOS/apps/Game.pbw")  iPod/Apps/Data/PebbleOS/apps/Game.pbw"
+	  echo "0000000000000000000000000000000000000000000000000000000000000000  iPod/Apps/Data/PebbleOS/apps/NotMade.pbw"; } > "$K2/apps-SHA256SUMS.txt"
+	I=$T/ipod-apps; rm -rf "$T/orig"; fake_ipod "$I" folder; fresh_backup "$I"; before=$(tree_sums "$I")
+	out=$(IPOD_VOLUME=$I IPOD_ORIGINALS=$T/orig NABASE_BACKUPS=$T/backups IPOD_TEST_DIR=1 IPOD_FREE_KB=999999 \
+		$sh_cmd "$K2/copy-pebble.sh" 2>&1); r=$?
+	echo "$out" | grep -q PEBBLEV33_COPY_OK; ok $((r + $?)) "$s apps: copy with the apps ends with PEBBLEV33_COPY_OK"
+	[ "$(cat "$I/Apps/Data/PebbleOS/apps/Face.pbw")" = face ] && [ "$(cat "$I/Apps/Data/PebbleOS/apps/Game.pbw")" = game ]
+	ok $? "$s apps: the apps are on the iPod"
+	[ ! -e "$I/Apps/Data/PebbleOS/apps/NotMade.pbw" ]; ok $? "$s apps: one listed but not made is left out"
+	out=$(IPOD_VOLUME=$I IPOD_ORIGINALS=$T/orig NABASE_BACKUPS=$T/backups IPOD_TEST_DIR=1 IPOD_FREE_KB=999999 \
+		$sh_cmd "$K2/copy-pebble.sh" --undo 2>&1); r=$?
+	echo "$out" | grep -q PEBBLEV33_UNDO_OK; ok $((r + $?)) "$s apps: --undo ends with PEBBLEV33_UNDO_OK"
+	[ "$(tree_sums "$I" | grep -v '/apps$')" = "$before" ] && [ ! -e "$I/Apps/Data/PebbleOS/apps/Face.pbw" ]
+	ok $? "$s apps: --undo takes the apps away again"
+	echo x >> "$K2/iPod/Apps/Data/PebbleOS/apps/Game.pbw"
+	I=$T/ipod-apps2; rm -rf "$T/orig"; fake_ipod "$I" folder; fresh_backup "$I"; before=$(tree_sums "$I")
+	out=$(IPOD_VOLUME=$I IPOD_ORIGINALS=$T/orig NABASE_BACKUPS=$T/backups IPOD_TEST_DIR=1 IPOD_FREE_KB=999999 \
+		$sh_cmd "$K2/copy-pebble.sh" 2>&1); r=$?
+	[ $r != 0 ] && echo "$out" | grep -q 'STOPPED'; ok $? "$s apps: a damaged app stops the copy"
+	[ "$(tree_sums "$I")" = "$before" ]; ok $? "$s apps: the damaged-app stop changed nothing"
 
 	# a damaged kit file: stop before changing anything
 	D=$T/kit-damaged; rm -rf "$D"; cp -R "$KIT" "$D"

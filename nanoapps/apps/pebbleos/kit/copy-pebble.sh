@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# PebbleOS v3 for the NanoApps base (kit pebble-v3-2): plain file copies onto
+# PebbleOS v3 for the NanoApps base (kit pebble-v3-3): plain file copies onto
 # the iPod's disk in Disk Mode, nothing else. No firmware, no install.
 #
 #   sh copy-pebble.sh           replace the PebbleOS app on the iPod with v3
@@ -15,6 +15,9 @@
 # ./start nabase add PebbleOS). The kit carries v3 for both and replaces
 # what is there (both, if both are); the launcher's app list is not
 # changed. The resource files (Apps/Data/PebbleOS) are replaced either way.
+# Watch faces and apps: if sh mac/get-pebble-apps.sh made them in this
+# folder, they are copied too (Apps/Data/PebbleOS/apps; PebbleOS installs
+# them when it starts); apps-SHA256SUMS.txt has their check numbers.
 # Run it from your
 # nano7kit folder (cd ~/nano7/nano7kit-nabase) right after
 # ./start nabase backup. Before it changes anything it checks:
@@ -23,15 +26,15 @@
 # - every file to copy matches its check number (SHA256SUMS.txt here);
 # - there is room on the iPod.
 # Every file it replaces is first saved to
-# ~/nano7-tests/ipod-originals/pebble-v3-2/<time>/ and checked; every file it
+# ~/nano7-tests/ipod-originals/pebble-v3-3/<time>/ and checked; every file it
 # copies is read back and checked.
 #
 # Settings for tests only: IPOD_VOLUME, IPOD_ORIGINALS, NABASE_BACKUPS,
 # IPOD_TEST_DIR=1 (accept a plain folder as the iPod), IPOD_FREE_KB.
 set -u
 
-NAME=pebble-v3-2
-TAG=PEBBLEV32
+NAME=pebble-v3-3
+TAG=PEBBLEV33
 KIT=$(cd "$(dirname "$0")" && pwd)
 SUMS="$KIT/SHA256SUMS.txt"
 ORIG=${IPOD_ORIGINALS:-$HOME/nano7-tests/ipod-originals}
@@ -82,6 +85,14 @@ esac
 [ -f "$SUMS" ] || die "SHA256SUMS.txt is not next to this script"
 LIST=$(sed -n 's/^\([0-9a-f]\{64\}\)  iPod\/\(.*\)$/\1 \2/p' "$SUMS")
 [ -n "$LIST" ] || die "SHA256SUMS.txt lists no iPod files"
+# the watch faces and apps that mac/get-pebble-apps.sh made here, if any
+APPSUMS="$KIT/apps-SHA256SUMS.txt"
+A=
+if [ -f "$APPSUMS" ]; then
+	A=$(sed -n 's/^\([0-9a-f]\{64\}\)  iPod\/\(.*\)$/\1 \2/p' "$APPSUMS" | while read -r h p; do
+		[ -f "$KIT/iPod/$p" ] && echo "$h $p"; done)
+	[ -n "$A" ] && LIST=$(printf '%s\n%s\n' "$LIST" "$A")
+fi
 hash_in() { echo "$LIST" | awk -v p="$1" '{ h = $1; $1 = ""; sub(/^ /, ""); if ($0 == p) print h }'; }
 
 # ---- the backup gate ------------------------------------------------------
@@ -214,4 +225,5 @@ done
 sync
 echo "Done. Eject the iPod (diskutil eject \"$VOL\"), then on its Home Screen:"
 echo "  PebbleOS: tap it. v3 adds Stopwatch, Timer, Music (the iPod's player) and battery."
+[ -n "${A:-}" ] && echo "  The watch faces and apps install while PebbleOS starts (the launcher lists them)."
 echo "${TAG}_COPY_OK"
