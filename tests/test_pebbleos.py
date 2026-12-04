@@ -25,8 +25,10 @@ class TestPebbleosShim(unittest.TestCase):
         # (hb_button.c only reads them), so the Pebble keys are labelled
         # touch areas and the app reads no hardware button.
         src = (APP / "pebbleos.c").read_text()
-        for label in ('"BACK"', '"UP"', '"DOWN"', "TAP THE WATCH TO SELECT", "HOME BUTTON LEAVES"):
+        for label in ('"BACK"', '"UP"', '"DOWN"'):
             self.assertIn(label, src)
+        # no how-to lines under the keys (taken out 4 Dec, after the iPod test)
+        self.assertNotIn("TAP THE WATCH TO SELECT", src)
         for key in ("PBL_KEY_BACK", "PBL_KEY_UP", "PBL_KEY_SELECT", "PBL_KEY_DOWN"):
             self.assertIn(key, src)
         self.assertNotIn("hb_button_pressed", src)

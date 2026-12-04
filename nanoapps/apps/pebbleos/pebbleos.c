@@ -219,8 +219,6 @@ static void draw_keys(void)
     key_box(0, 0, BACK_W, BAND_TOP_H, "BACK", 2, s_touch_key == PBL_KEY_BACK);
     key_box(BACK_W, 0, s_w - BACK_W, BAND_TOP_H, "UP", 3, s_touch_key == PBL_KEY_UP);
     key_box(0, BAND_BOT_Y, s_w, BAND_BOT_H, "DOWN", 3, s_touch_key == PBL_KEY_DOWN);
-    text(8, BAND_BOT_Y + BAND_BOT_H + 4, "TAP THE WATCH TO SELECT", 1, 0x8a93a8);
-    text(8, BAND_BOT_Y + BAND_BOT_H + 16, "HOME BUTTON LEAVES PEBBLEOS", 1, 0x8a93a8);
 }
 
 static int key_at(int x, int y)
