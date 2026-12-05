@@ -3,6 +3,12 @@ PebbleOS v3 on the iPod's Home (kit pebble-v3-3)
 
 Only use this on your own iPod.
 
+Seen on the iPod (eighth test, 4 Dec): faces and apps work. Pebble Bowling
+sits a bit off-centre: that is the app itself. The nano runs PebbleOS as
+the big Pebble (Emery, 200 x 228), and Bowling's Emery build carries the
+same 144 x 168 pictures as its build for the small Pebble, so it draws them
+off-centre on the bigger screen (most likely the same on a Pebble Time 2).
+
 New in pebble-v3-3 (4 Dec, after the seventh iPod test)
   - Watch faces and apps: 8 faces (BCD minimalist, F91w, Pixely,
     Concentribble, Moto Maker, NDS Pebble, 24, Shapes) and 3 apps (Timer+,
